@@ -408,8 +408,13 @@ void TrayPanel::Activate(const std::wstring& id, bool right)
     const std::optional<size_t> idx = IconIndex(id);
     if (!idx || *idx >= icons_.size())
         return;
-    const TrayIcon selected = pressedIcon_.value_or(icons_[*idx]);
-    const RECT cell = CellScreenRect(*idx);
+    ActivateIcon(pressedIcon_.value_or(icons_[*idx]), CellScreenRect(*idx), right);
+}
+
+void TrayPanel::ActivateIcon(const TrayIcon& selected, RECT cell, bool right)
+{
+    if (!surface_.Visible())
+        previous_ = GetForegroundWindow(); // from the menu bar: focus comes back to the app in front
     POINT at{};
     GetCursorPos(&at);
     if (right) {

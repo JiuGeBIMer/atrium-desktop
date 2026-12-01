@@ -2,6 +2,7 @@
 #pragma once
 
 #include "app_menus.h"
+#include "host_messages.h"
 #include "notice_actions.h"
 #include "settings.h"
 #include "shell/ime_status.h"
@@ -34,6 +35,7 @@ class GenieMinimize;
 class ImeBubble;
 class ImeWatcher;
 class LifecycleServer;
+class MenuBar;
 class NotificationListener;
 class Notifications;
 class SettingsServer;
@@ -114,6 +116,7 @@ struct AppState {
     std::unique_ptr<DesktopWidgets> widgets;
     std::unique_ptr<SystemChrome> chrome;
     std::unique_ptr<GlassMenu> menu;
+    std::unique_ptr<MenuBar> menuBar; // the menu bar at the top of the main display (menuBar)
     std::unique_ptr<WindowPreview> preview;
     std::unique_ptr<StageManager> stage;
     std::unique_ptr<GenieMinimize> genie;
@@ -185,6 +188,9 @@ void HandleAgentDragLeaveMessage(WPARAM w);
 void HandleAgentDropFilesMessage(LPARAM l);
 
 void InitializeSubsystems(HINSTANCE instance, Settings& settings);
+void InitializeMenuBar(HINSTANCE instance); // app_menubar.cpp
+// The settings app asked Launchpad to choose apps (WM_ATRIUM_PICK_APPS); the answer goes to the server.
+void PickAppsForSettings(uint64_t id, PickPurpose purpose);
 void ShutdownApp(HANDLE mutex, std::thread& startupThread);
 
 } // namespace atrium

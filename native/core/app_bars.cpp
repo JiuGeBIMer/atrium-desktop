@@ -28,6 +28,7 @@
 #include "ui/desktop_widgets.h"
 #include "ui/genie_minimize.h"
 #include "ui/glass_menu.h"
+#include "ui/menu_bar.h"
 #include "ui/ime_bubble.h"
 #include "ui/notifications.h"
 #include "ui/popup_theme.h"
@@ -56,6 +57,8 @@ void ApplyImeSettings(const Settings& s)
         g_app.imeWatcher.reset();
         g_app.imeWatch.Reset();
         ForBars([](Bar& bar) { bar.SetIme(L""); });
+        if (g_app.menuBar)
+            g_app.menuBar->SetIme(L"");
         if (g_app.ime)
             g_app.ime->Cancel(); // a bubble already on screen goes with the setting, not when its life ends
     }
@@ -181,6 +184,8 @@ void ApplySettings(const Settings& s)
     g_app.tasks->SetShowRunning(s.showRunning);
     ApplyDesktopAndSystemSettings(s);
     SyncDisplayBars(s);
+    if (g_app.menuBar)
+        g_app.menuBar->Apply(s.menuBar, ParseMenuBarStyle(s.menuBarStyle), s.menuBarItems, s.menuBarApps);
     if (g_app.barOn != s.bar) {
         g_app.barOn = s.bar;
         if (!s.bar)

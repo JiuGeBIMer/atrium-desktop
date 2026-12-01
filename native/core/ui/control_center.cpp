@@ -165,7 +165,7 @@ void ControlCenter::Place()
         surface_.Show(r, true, PopupOrigin(bar_, r, anchor_));
 }
 
-void ControlCenter::Open(RECT anchor, RECT bar)
+void ControlCenter::Open(RECT anchor, RECT bar, Panel panel)
 {
     BumpGenerations();
     anchor_ = anchor;
@@ -174,10 +174,11 @@ void ControlCenter::Open(RECT anchor, RECT bar)
     pressed_.clear();
     dragging_.clear();
     hoverAnim_.clear();
-    page_ = fromPage_ = Page::Main;
+    alone_ = panel != Panel::All;
+    page_ = fromPage_ = panel == Panel::Wifi ? Page::Wifi : panel == Panel::Bluetooth ? Page::Bluetooth : Page::Main;
     pageMs_ = ClockMs();
     pageDir_ = 0;
-    shownH_ = fromH_ = toH_ = MainHeight();
+    shownH_ = fromH_ = toH_ = alone_ ? PageHeight(page_) : MainHeight();
     heightMs_ = 0;
     surface_.SetRegion({});
     brightRead_ = false; // changed meanwhile with the keyboard or in Settings
@@ -189,9 +190,9 @@ void ControlCenter::Open(RECT anchor, RECT bar)
     ReadRadios(true);
     ReadModules();
     ReadAudio(true); // ready for the sound's page
-    Scan(false); // what the adapter already knows, ready for the Wi-Fi page
+    Scan(panel == Panel::Wifi); // what the adapter already knows, ready for the Wi-Fi page (asked anew when it is all there is)
     SetTimer(surface_.Hwnd(), kStatusTimer, 1500, nullptr);
-    Log(L"control: opened");
+    Log(alone_ ? L"control: opened on one page" : L"control: opened");
 }
 
 bool ControlCenter::ReleasePointer(bool releaseCapture)
@@ -227,6 +228,15 @@ void ControlCenter::SetStatus(const SystemStatus& status)
         if (rescanWifi)
             Scan(false);
     }
+}
+
+// The header's back button: to the main page, or closed when the page was opened alone.
+void ControlCenter::Back()
+{
+    if (alone_)
+        Close();
+    else
+        ShowPage(Page::Main);
 }
 
 void ControlCenter::ShowPage(Page page)
@@ -439,7 +449,7 @@ void ControlCenter::Activate(const std::wstring& id)
         ShowPage(Page::Bluetooth);
         ReadRadios(true);
     } else if (id == L"back") {
-        ShowPage(Page::Main);
+        Back();
     } else if (id == L"rescan") {
         Scan(true);
         surface_.Invalidate();
@@ -750,7 +760,7 @@ bool ControlCenter::Message(UINT m, WPARAM w, LPARAM l, LRESULT& /*result*/)
     case WM_MOUSEWHEEL: return HandleMouseWheel(w, pt);
     case WM_KEYDOWN:
         if (w == VK_ESCAPE || (w == VK_BACK && page_ != Page::Main))
-            return (page_ != Page::Main ? ShowPage(Page::Main) : Close()), true;
+            return (page_ != Page::Main && !alone_ ? ShowPage(Page::Main) : Close()), true;
         return false;
     default: return OnAsync(m, w, l);
     }

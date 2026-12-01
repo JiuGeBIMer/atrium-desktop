@@ -62,7 +62,7 @@ public sealed partial class MainWindow : Window, IDisposable
         Loc.T("Material"), Loc.T("Shape"), Loc.T("Taskbar"), Loc.T("Notifications"), Loc.T("Widgets"),
         Loc.T("Stage Manager"), Loc.T("Displays"), Loc.T("System"), Loc.T("Design language"), Loc.T("About"),
         Loc.T("Start menu"), Loc.T("Tray"), Loc.T("Status bar"), Loc.T("Time"), Loc.T("Input method"), Loc.T("Now Playing"), Loc.T("File Stacks"),
-        Loc.T("Launchpad"),
+        Loc.T("Launchpad"), Loc.T("Menu bar"),
     ];
 
     private readonly CoreClient _client = new();
@@ -87,6 +87,8 @@ public sealed partial class MainWindow : Window, IDisposable
     public MainWindow(int startPage = -1)
     {
         InitializeComponent();
+        InitSidebarFade();
+        InitMenuBarPage();
         AutomationProperties.SetAutomationId(SaveButton, "SaveButton");
         AutomationProperties.SetAutomationId(ClockSecondsSwitch.Switch, "ClockSecondsSwitch");
         // Windows 10 (#106): no Mica there, and a bitmap decoded during the first frame takes its XAML
@@ -171,12 +173,12 @@ public sealed partial class MainWindow : Window, IDisposable
         _mains =
         [
             MainMaterial, MainShape, MainDock, MainNotify, MainWidgets, MainStage, MainDisplays, MainSystem, DesignStack, MainAbout,
-            MainStart, MainTray, MainStatus, MainClock, MainIme, ExtrasPage(NowPlayingPage), ExtrasPage(StacksPage), ExtrasPage(LaunchpadPage),
+            MainStart, MainTray, MainStatus, MainClock, MainIme, ExtrasPage(NowPlayingPage), ExtrasPage(StacksPage), ExtrasPage(LaunchpadPage), MainMenuBar,
         ];
         _sides =
         [
             SideMaterial, SideShape, SideDock, SideNotify, SideWidgets, SideStage, null, null, null, null,
-            SideStart, SideTray, SideStatus, SideClock, SideIme, ExtrasSide(NowPlayingPage), ExtrasSide(StacksPage), ExtrasSide(LaunchpadPage),
+            SideStart, SideTray, SideStatus, SideClock, SideIme, ExtrasSide(NowPlayingPage), ExtrasSide(StacksPage), ExtrasSide(LaunchpadPage), SideMenuBar,
         ];
         InitDisplays();
         InitUpdates();
@@ -378,6 +380,7 @@ public sealed partial class MainWindow : Window, IDisposable
         RunningSwitch.IsOn = CurrentSettings.ShowRunning;
         ClickWindowPickerSwitch.IsOn = CurrentSettings.ClickWindowPicker;
         GenieSwitch.IsOn = CurrentSettings.GenieMinimize;
+        LoadMenuBarPage();
         GenieSpeedRow.Visibility = CurrentSettings.GenieMinimize ? Visibility.Visible : Visibility.Collapsed;
         (CurrentSettings.GenieSpeed switch
         { "fastest" => GenieSpeedFastest, "fast" => GenieSpeedFast, "slow" => GenieSpeedSlow, _ => GenieSpeedNormal }).IsChecked = true;

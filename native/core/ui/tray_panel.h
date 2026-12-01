@@ -50,6 +50,11 @@ public:
     ULONGLONG LastClosed() const { return lastClosed_; }
     void Refresh(); // the model has a new list
     void SetAttention(const std::vector<TaskItem>& tasks);
+    // An icon waits for its app's attention: it flashes, or its app's window asks (a new message).
+    bool HasAttention(const TrayIcon& icon) const;
+    // `icon` clicked somewhere else than in the panel (the menu bar's kept apps, `cell` on screen):
+    // the same left click, double click and menu as in the panel.
+    void ActivateIcon(const TrayIcon& selected, RECT cell, bool right);
     void SetRadius(float dip)
     {
         radius_ = dip;
@@ -104,7 +109,6 @@ private:
     void HideTip();
     void HoverAt(POINT pt);
     void LeaveHover();
-    bool HasAttention(const TrayIcon& icon) const;
 
     Surface surface_;
     TrayModel& model_;

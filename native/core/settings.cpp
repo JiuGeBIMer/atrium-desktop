@@ -146,25 +146,34 @@ void ReadModuleSettingsJson(const json::JsonObject& o, Settings& s)
     flag(L"autoUpdate", s.autoUpdate);
 }
 
+// An array of pinned apps under `key` (pins, menuBarApps); false when there is none.
+bool ReadPinArrayJson(const json::JsonObject& o, const wchar_t* key, std::vector<PinnedApp>& out)
+{
+    if (!o.HasKey(key) || o.GetNamedValue(key).ValueType() != json::JsonValueType::Array)
+        return false;
+    std::vector<PinnedApp> pins;
+    for (const auto& v : o.GetNamedArray(key)) {
+        if (v.ValueType() != json::JsonValueType::Object)
+            continue;
+        auto e = v.GetObject();
+        auto str = [&](const wchar_t* k) {
+            return e.HasKey(k) && e.GetNamedValue(k).ValueType() == json::JsonValueType::String ? std::wstring(e.GetNamedString(k)) : std::wstring();
+        };
+        PinnedApp p{str(L"name"), str(L"path"), str(L"args"), str(L"aumid")};
+        if (e.HasKey(L"multipleWindows") && e.GetNamedValue(L"multipleWindows").ValueType() == json::JsonValueType::Boolean)
+            p.multipleWindows = e.GetNamedBoolean(L"multipleWindows");
+        if (!p.path.empty() || !p.aumid.empty())
+            pins.push_back(std::move(p));
+    }
+    out = std::move(pins);
+    return true;
+}
+
 void ReadPinsJson(const json::JsonObject& o, Settings& s)
 {
-    if (o.HasKey(L"pins") && o.GetNamedValue(L"pins").ValueType() == json::JsonValueType::Array) {
-        std::vector<PinnedApp> pins;
-        for (const auto& v : o.GetNamedArray(L"pins")) {
-            if (v.ValueType() != json::JsonValueType::Object)
-                continue;
-            auto e = v.GetObject();
-            auto str = [&](const wchar_t* k) {
-                return e.HasKey(k) && e.GetNamedValue(k).ValueType() == json::JsonValueType::String ? std::wstring(e.GetNamedString(k)) : std::wstring();
-            };
-            PinnedApp p{str(L"name"), str(L"path"), str(L"args"), str(L"aumid")};
-            if (e.HasKey(L"multipleWindows") && e.GetNamedValue(L"multipleWindows").ValueType() == json::JsonValueType::Boolean)
-                p.multipleWindows = e.GetNamedBoolean(L"multipleWindows");
-            if (!p.path.empty() || !p.aumid.empty())
-                pins.push_back(std::move(p));
-        }
+    if (std::vector<PinnedApp> pins; ReadPinArrayJson(o, L"pins", pins))
         s.pins = std::move(pins);
-    }
+    ReadPinArrayJson(o, L"menuBarApps", s.menuBarApps);
 }
 
 void ReadExtrasSettingsJson(const json::JsonObject& o, Settings& s)
@@ -226,6 +235,21 @@ void NormalizeControlModules(std::vector<std::wstring>& list)
     for (std::wstring& id : list)
         if (std::ranges::any_of(kControlModules, [&](const wchar_t* m) { return id == m; }) && std::ranges::find(kept, id) == kept.end())
             kept.push_back(std::move(id));
+    list = std::move(kept);
+}
+
+// The menu bar's look (light unless known), its known entries only, each once, in its own order, and
+// at most 16 kept apps.
+void NormalizeMenuBar(std::wstring& style, std::vector<std::wstring>& list, std::vector<PinnedApp>& apps)
+{
+    if (style != L"dark" && style != L"transparent")
+        style = L"light";
+    if (apps.size() > 16)
+        apps.resize(16);
+    std::vector<std::wstring> kept;
+    for (const wchar_t* id : kMenuBarItems)
+        if (std::ranges::find(list, id) != list.end())
+            kept.emplace_back(id);
     list = std::move(kept);
 }
 
@@ -360,6 +384,9 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     str(L"autoHide", s.autoHide);
     str(L"barEdge", s.barEdge);
     str(L"statusStyle", s.statusStyle);
+    flag(L"menuBar", s.menuBar);
+    str(L"menuBarStyle", s.menuBarStyle);
+    WriteStringArrayJson(o, L"menuBarItems", s.menuBarItems);
     WriteStringArrayJson(o, L"controlModules", s.controlModules);
     str(L"dockDisplayMode", s.dockDisplayMode);
     num(L"dockDisplayDelay", s.dockDisplayDelay);
@@ -420,12 +447,10 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     flag(L"autoUpdate", s.autoUpdate);
 }
 
-void WritePinsJson(const json::JsonObject& o, const std::optional<std::vector<PinnedApp>>& pins)
+void WritePinArrayJson(const json::JsonObject& o, const wchar_t* key, const std::vector<PinnedApp>& pins)
 {
-    if (!pins)
-        return;
     json::JsonArray a;
-    for (const auto& p : *pins) {
+    for (const auto& p : pins) {
         json::JsonObject e;
         e.SetNamedValue(L"name", json::JsonValue::CreateStringValue(p.name));
         e.SetNamedValue(L"path", json::JsonValue::CreateStringValue(p.path));
@@ -435,7 +460,14 @@ void WritePinsJson(const json::JsonObject& o, const std::optional<std::vector<Pi
             e.SetNamedValue(L"multipleWindows", json::JsonValue::CreateBooleanValue(*p.multipleWindows));
         a.Append(e);
     }
-    o.SetNamedValue(L"pins", a);
+    o.SetNamedValue(key, a);
+}
+
+void WritePinsJson(const json::JsonObject& o, const Settings& s)
+{
+    if (s.pins)
+        WritePinArrayJson(o, L"pins", *s.pins);
+    WritePinArrayJson(o, L"menuBarApps", s.menuBarApps);
 }
 
 } // namespace
@@ -513,6 +545,7 @@ void Settings::Clamp()
     NormalizeFolderStacks(folderStacks, 32, true);
     NormalizeFolderStacks(folderStackFiles, 32, false);
     NormalizeControlModules(controlModules);
+    NormalizeMenuBar(menuBarStyle, menuBarItems, menuBarApps);
     if (pins && pins->size() > 64)
         pins->resize(64);
     if (preset != L"liquid" && preset != L"frosted")
@@ -525,7 +558,7 @@ std::wstring Settings::ToJson() const
     WriteBarJson(o, *this);
     WriteExtrasJson(o, *this);
     WriteSystemJson(o, *this);
-    WritePinsJson(o, pins);
+    WritePinsJson(o, *this);
     return std::wstring(o.Stringify());
 }
 
@@ -563,6 +596,10 @@ bool Settings::FromJson(const std::wstring& text, const Settings& base, Settings
         s.barEdge = std::wstring(o.GetNamedString(L"barEdge"));
     if (o.HasKey(L"statusStyle") && o.GetNamedValue(L"statusStyle").ValueType() == json::JsonValueType::String)
         s.statusStyle = std::wstring(o.GetNamedString(L"statusStyle"));
+    flag(L"menuBar", s.menuBar);
+    if (o.HasKey(L"menuBarStyle") && o.GetNamedValue(L"menuBarStyle").ValueType() == json::JsonValueType::String)
+        s.menuBarStyle = std::wstring(o.GetNamedString(L"menuBarStyle"));
+    ReadStringArrayJson(o, L"menuBarItems", s.menuBarItems);
     ReadStringArrayJson(o, L"controlModules", s.controlModules);
     auto display = [&](const wchar_t* key, std::wstring& value) {
         if (o.HasKey(key) && o.GetNamedValue(key).ValueType() == json::JsonValueType::String)

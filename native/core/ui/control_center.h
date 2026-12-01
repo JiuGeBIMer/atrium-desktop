@@ -42,8 +42,11 @@ public:
     ControlCenter(const ControlCenter&) = delete;
     ControlCenter& operator=(const ControlCenter&) = delete;
 
+    // What opens: the whole centre, or one of its pages alone (the menu bar's Wi-Fi and Bluetooth
+    // entries), which then has no way back to the rest: Esc and its header close it.
+    enum class Panel { All, Wifi, Bluetooth };
     // anchor: the status ring on screen; bar: the bar's glass shape.
-    void Open(RECT anchor, RECT bar);
+    void Open(RECT anchor, RECT bar, Panel panel = Panel::All);
     void Close();
     bool Visible() const { return surface_.Visible(); }
     ULONGLONG LastClosed() const { return lastClosed_; }
@@ -163,6 +166,7 @@ private:
     void WriteOutput();
     void Place();
     void ShowPage(Page page);
+    void Back();
     void SetSliderAt(const std::wstring& id, float x);
     void SetBrightnessAsync(int percent);
     bool SetVolumeIf(int v, bool unmute)
@@ -293,6 +297,7 @@ private:
     unsigned audioGen_ = 0;
     std::wstring outputIntent_;
     Page page_ = Page::Main;
+    bool alone_ = false; // opened on one page (Panel), without the rest
     double pageMs_ = 0;
     int pageDir_ = 0;
     Page fromPage_ = Page::Main; // the page leaving while the new one comes in

@@ -1,6 +1,7 @@
 // Canvas: what a popup's paint callback draws with, in DIP, on its surface's device context.
 #include "ui/surface.h"
 
+#include "render/battery_glyph.h"
 #include "render/callout_profile.h"
 #include "render/continuous_corners.h"
 #include "render/round_stroke.h"
@@ -303,6 +304,14 @@ void Canvas::WifiFan(float cx, float cy, float radius, int lit, D2D1_COLOR_F c)
     c.a *= alpha_;
     off.a *= alpha_;
     DrawWifiFan(d2d_, Brush(c), cx * scale, cy * scale, radius * scale, lit, c, off);
+}
+
+void Canvas::Battery(D2D1_RECT_F r, int percent, bool charging, D2D1_COLOR_F c)
+{
+    D2D1_COLOR_F unused;
+    c = InkAt(r, c, unused);
+    c.a *= alpha_;
+    DrawBatteryGlyph(d2d_, Brush(c), Px(r), c, percent, charging);
 }
 
 void Canvas::Glyph(const std::wstring& g, D2D1_RECT_F r, float size, D2D1_COLOR_F c)

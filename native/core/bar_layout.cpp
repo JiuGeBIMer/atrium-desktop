@@ -178,7 +178,7 @@ bool Bar::ResolveLayoutTarget(RelayoutTarget& out)
     return true;
 }
 
-void Bar::FitAppStrip(LayoutMetrics& m, float scale, int screenW, int maxW, int rightPlates, int statusExtra)
+void Bar::FitAppStrip(LayoutMetrics& m, float scale, int screenW, int maxW, int rightPlates, int statusSlots)
 {
     const Settings& st = settings_;
     const int total = int(items_.size());
@@ -192,7 +192,7 @@ void Bar::FitAppStrip(LayoutMetrics& m, float scale, int screenW, int maxW, int 
         int w = 2 * padFor(p) + prefix;                                    // logo / Launchpad and the air after
         w += slots ? slots * p + (slots - 1) * g : 0;                      // apps
         if (m.rightCount)
-            w += 2 * m.sepGap + p * rightPlates + (m.showStatus ? statusExtra : 0) + m.clockW + m.deskW + (m.rightCount - 1) * g;
+            w += 2 * m.sepGap + p * rightPlates + (m.showStatus ? statusSlots * (p + g) : 0) + m.clockW + m.deskW + (m.rightCount - 1) * g;
         return std::max(w, m.barH * 2);
     };
     // Too many apps: tighten the gaps, then the plates; what still does not fit
@@ -254,8 +254,9 @@ Bar::LayoutMetrics Bar::ComputeLayoutMetrics(const RelayoutTarget& target)
         m.clockW = MeasureClockBlockWidth(dwrite_.get(), target.edge, s, m.timePx, m.datePx, st.showClockSeconds, ClockStrings);
 
     // Left to right: [logo] [apps ... (overflow)] | [tray] [input method] [status] [clock] [bell].
-    // The status entry as three icons (statusStyle) is wider than a plate by about an icon.
-    const int statusExtra = st.statusStyle == L"icons" ? int(std::lround(m.icon * 1.3f)) : 0;
+    // The status entry as icons (statusStyle): one entry, as wide as its icons would be as apps
+    // (a plate each, the bar's gap between): the network, and the speaker and the battery where there are.
+    const int statusSlots = st.statusStyle == L"icons" ? int(status_.audio) + int(status_.battery) : 0;
     // Show Desktop: a narrow slot at the bar's right end, a thin line in it, as the system taskbar's.
     m.deskW = m.showDesktop ? std::max(Px(10, s), int(std::lround(m.icon * 0.45))) : 0;
     const int rightPlates = int(m.showStacks) + int(m.showTray) + int(m.showIme) + int(m.showStatus) + int(m.showMusic) + int(m.showNotifications);
@@ -265,8 +266,8 @@ Bar::LayoutMetrics Bar::ComputeLayoutMetrics(const RelayoutTarget& target)
     const EdgeFrame wa{target.edge, target.mi.rcWork};
     const int screenW = int(wa.Along()) - 2 * m.inset;
     const int maxW = std::max(m.barH * 2, std::min(Px(st.width, s), screenW - StretchForMagnify(m.mag, m.plate, m.gap)));
-    FitAppStrip(m, s, screenW, maxW, rightPlates, statusExtra);
-    m.statusW = m.plate + statusExtra;
+    FitAppStrip(m, s, screenW, maxW, rightPlates, statusSlots);
+    m.statusW = m.plate + statusSlots * (m.plate + m.gap);
     m.v = (m.barH - m.plate) / 2;
     m.pitch = m.plate + m.gap;
     m.radius = std::min(Px(st.cornerRadius, s), std::min(m.barW, m.barH) / 2);
@@ -450,6 +451,7 @@ void Bar::BuildLayoutScene(const RelayoutTarget& target, const LayoutMetrics& m)
     scene.separatorX = m.rightCount ? float(rightLeft - m.sepGap) : -1;
     scene.status = status_;
     scene.statusIcons = settings_.statusStyle == L"icons";
+    scene.statusPitch = float(m.pitch);
     PlaceRight(scene, right, EntryMetrics{m.plate, m.gap, m.icon, hitTop, hitBottom, m.insetX + m.barW, plateTop, iconTop}, m.timePx, m.datePx);
     if (!scene.hoverKey.empty() && std::ranges::none_of(hits_, [&](const Hit& h) { return h.key == scene.hoverKey; }))
         scene.hoverKey.clear(); // the hovered app went away

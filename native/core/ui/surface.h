@@ -110,6 +110,8 @@ public:
     void Glyph(const std::wstring& g, D2D1_RECT_F r, float size, D2D1_COLOR_F c);
     // The iPhone's Wi-Fi symbol (wifi_glyph) centred on (cx, cy), `radius` DIP high; `lit` steps 0..3 in `c`, the rest faint.
     void WifiFan(float cx, float cy, float radius, int lit, D2D1_COLOR_F c);
+    // The battery symbol (battery_glyph.h) as large as fits in `r`, in `c`.
+    void Battery(D2D1_RECT_F r, int percent, bool charging, D2D1_COLOR_F c);
     float TextWidth(const std::wstring& s, float size, DWRITE_FONT_WEIGHT w = DWRITE_FONT_WEIGHT_NORMAL);
     // The caret before character `pos` of `s` laid out as Text(s, r, size, c, w, 0, true) lays it out (DIP).
     D2D1_RECT_F Caret(const std::wstring& s, D2D1_RECT_F r, float size, DWRITE_FONT_WEIGHT w, size_t pos);

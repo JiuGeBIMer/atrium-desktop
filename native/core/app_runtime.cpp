@@ -36,6 +36,7 @@
 #include "ui/genie_minimize.h"
 #include "ui/glass_menu.h"
 #include "ui/ime_bubble.h"
+#include "ui/menu_bar.h"
 #include "ui/notifications.h"
 #include "shell/games.h"
 #include "ui/stage_manager.h"
@@ -123,6 +124,8 @@ void OnTasksChanged()
         g_app.stage->Update(all);
     if (g_app.trayPanel)
         g_app.trayPanel->SetAttention(all);
+    if (g_app.menuBar)
+        g_app.menuBar->TrayChanged(); // the kept apps' tray icons wait for attention as the tray's do
     const double t1 = ClockMs();
     const auto items = BarItems();
     const double t2 = ClockMs();
@@ -499,6 +502,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     g_app.control->onChanged = UpdateStatus, g_app.control->onStage = SetStageManager;
     g_app.start->onStatusRequest = UpdateStatus;
     g_app.calendar = std::make_unique<CalendarPanel>(instance);
+    InitializeMenuBar(instance);
     g_app.widgets = std::make_unique<DesktopWidgets>(instance);
     g_app.widgets->ReloadLanguage();
     g_app.stage = std::make_unique<StageManager>(instance, *g_app.tasks);
@@ -685,7 +689,7 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
     g_app.wechat.reset(), g_app.feishu.reset(), g_app.usb.reset();
     g_app.notes.reset(), g_app.widgets.reset(), g_app.calendar.reset(), g_app.control.reset();
     g_app.trayPanel.reset(), g_app.tray.reset(), g_app.start.reset();
-    g_app.menu.reset(), g_app.preview.reset();
+    g_app.menuBar.reset(), g_app.menu.reset(), g_app.preview.reset();
     TaskModel::SetWindowSteps({}, {});
     if (g_app.genie)
         g_app.genie->SetEnabled(false);

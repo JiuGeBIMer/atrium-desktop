@@ -1118,6 +1118,22 @@
   "Show start button on the taskbar": "Показывать кнопку Пуск на панели задач",
   "Hide app names": "Скрыть названия приложений",
   "Hide app names in Start menu": "Скрыть названия приложений в меню Пуск",
-  "Hide app names in Launchpad": "Скрыть названия приложений в «Запуске»"
+  "Hide app names in Launchpad": "Скрыть названия приложений в «Запуске»",
+  "Menu bar": "Строка меню",
+  "Menu bar style": "Стиль строки меню",
+  "Transparent": "Прозрачная",
+  "Control centre": "Пункт управления",
+  "Date and time": "Дата и время",
+  "Show on the menu bar": "Показывать в строке меню",
+  "Battery and Bluetooth only show where the computer has them. The weather is fetched every half hour while it shows.": "Батарея и Bluetooth показываются, только если они есть у компьютера. Погода обновляется каждые полчаса, пока она показана.",
+  "A menu bar at the top of the main display, as on macOS: Atrium at the left opens these settings, the status and time are on the right. Maximized windows end below it.": "Строка меню вверху основного дисплея, как в macOS: Atrium слева открывает эти настройки, справа — состояние и время. Развёрнутые окна заканчиваются под ней.",
+  "Apps on the menu bar": "Приложения в строке меню",
+  "No apps on the menu bar": "В строке меню нет приложений",
+  "Choose them in Launchpad. They sit left of the menu bar's entries as in the tray: an app's tray icon, its red dot for news, its clicks and its menu.": "Выберите их в Launchpad. Они стоят слева от значков строки меню, как в трее: значок приложения в трее, красная точка о новом, его щелчки и меню.",
+  "Choose apps for the menu bar": "Выберите приложения для строки меню",
+  "Choose apps Stage Manager leaves alone": "Выберите приложения, которые Stage Manager не трогает",
+  "At the left, where macOS has its Apple menu: a click opens these settings.": "Слева, где в macOS меню Apple: щелчок открывает эти настройки.",
+  "Opens Windows' Settings.": "Открывает параметры Windows.",
+  "Opens File Explorer.": "Открывает проводник."
  }
 }

@@ -1,5 +1,6 @@
 #include "bar_painter.h"
 #include "bar_painter_shared.h"
+#include "battery_glyph.h"
 #include "continuous_corners.h"
 #include "ime_glyph.h"
 #include "round_stroke.h"
@@ -171,33 +172,6 @@ void DrawChargingBolt(ID2D1DeviceContext2* d2d, ID2D1Factory* factory, ID2D1Soli
     d2d->SetTransform(previous);
 }
 
-winrt::com_ptr<ID2D1PathGeometry> CombineBatteryGeometry(ID2D1Factory* factory, ID2D1Geometry* a, ID2D1Geometry* b)
-{
-    winrt::com_ptr<ID2D1PathGeometry> out;
-    winrt::com_ptr<ID2D1GeometrySink> sink;
-    if (FAILED(factory->CreatePathGeometry(out.put())) || FAILED(out->Open(sink.put())))
-        return {};
-    if (FAILED(a->CombineWithGeometry(b, D2D1_COMBINE_MODE_EXCLUDE, nullptr, sink.get())) || FAILED(sink->Close()))
-        return {};
-    return out;
-}
-
-winrt::com_ptr<ID2D1PathGeometry> BuildBatteryBoltGeometry(ID2D1Factory* factory, float bx, float k)
-{
-    winrt::com_ptr<ID2D1PathGeometry> bolt;
-    winrt::com_ptr<ID2D1GeometrySink> sink;
-    if (FAILED(factory->CreatePathGeometry(bolt.put())) || FAILED(bolt->Open(sink.put())))
-        return {};
-    const D2D1_POINT_2F pts[] = {{0.18f, -0.5f}, {-0.4f, 0.08f}, {-0.02f, 0.08f}, {-0.18f, 0.5f}, {0.4f, -0.08f}, {0.02f, -0.08f}};
-    sink->BeginFigure(D2D1::Point2F(bx + pts[0].x * k, pts[0].y * k * 1.5f), D2D1_FIGURE_BEGIN_FILLED);
-    for (int i = 1; i < 6; ++i)
-        sink->AddLine(D2D1::Point2F(bx + pts[i].x * k, pts[i].y * k * 1.5f));
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    if (FAILED(sink->Close()))
-        return {};
-    return bolt;
-}
-
 void DrawItemPlates(ID2D1DeviceContext2* d2d, const BarScene& scene, ID2D1SolidColorBrush* brush, D2D1_COLOR_F wash, const D2D1_RECT_F& plateArea,
                     D2D1_POINT_2F plateAnchor, D2D1_POINT_2F plateShift, float grow, bool magnifying, float hover, float lift, float alert, float appear,
                     double alertSince, double lastMs)
@@ -259,7 +233,7 @@ void BarPainter::DrawItem(ID2D1DeviceContext2* d2d, const BarScene& scene, const
     if (it.key == L"#status") {
         const bool darkInk = ink.r < 0.5f;
         if (scene.statusIcons)
-            DrawStatusIcons(d2d, scene.status, iconArea, brush, ink, darkInk);
+            DrawStatusIcons(d2d, scene.status, iconArea, scene.statusPitch, brush, ink);
         else
             DrawStatus(d2d, scene.status, iconArea, brush, ink, darkInk);
         d2d->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -434,77 +408,18 @@ void BarPainter::DrawStatusSpeakerIcon(ID2D1DeviceContext2* d2d, ID2D1Factory* f
     D2D1_MATRIX_3X2_F previous;
     d2d->GetTransform(&previous);
     const int waves = st.volume <= 0 ? 0 : st.volume < 34 ? 1 : st.volume < 67 ? 2 : 3;
-    for (int i = 0; i < 3; ++i) {
+    brush->SetColor(ink);
+    for (int i = 0; i < waves; ++i) { // the level's waves only, as macOS's speaker
         const float rad = (0.11f + 0.105f * float(i)) * h;
         d2d->SetTransform(D2D1::Matrix3x2F::Scale(rad, rad) * D2D1::Matrix3x2F::Translation(ox, mid) * previous);
-        brush->SetColor(i < waves ? ink : FadeColor(ink, 0.24f));
         d2d->DrawGeometry(statusGeo_.speakerWave.get(), brush, stroke / rad, round);
     }
     d2d->SetTransform(previous);
 }
 
-void BarPainter::DrawStatusBatteryIcon(ID2D1DeviceContext2* d2d, ID2D1Factory* factory, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink, bool darkInk, float bx0,
-                                       float mid, float h, float stroke, const SystemStatus& st)
-{
-    const float bw = 0.58f * h, bh = 0.36f * h, rad = 0.09f * h;
-    const D2D1_RECT_F body = D2D1::RectF(bx0 + stroke / 2, mid - bh / 2, bx0 + bw, mid + bh / 2);
-    brush->SetColor(FadeColor(ink, 0.9f));
-    FillContinuousRect(d2d, D2D1::RectF(body.right + 0.03f * h, mid - 0.075f * h, body.right + 0.08f * h, mid + 0.075f * h), 0.02f * h, brush);
-    d2d->DrawRoundedRectangle(D2D1::RoundedRect(body, rad, rad), brush, stroke);
-    const int pct = std::clamp(st.batteryPercent, 0, 100);
-    const float pad = stroke + 0.035f * h, level = float(pct) / 100.f;
-    const D2D1_RECT_F inner = D2D1::RectF(body.left + pad, body.top + pad, body.right - pad, body.bottom - pad);
-    const bool low = !st.charging && st.batteryPercent >= 0 && st.batteryPercent <= 20;
-    const D2D1_COLOR_F fill = low ? D2D1::ColorF(darkInk ? 0xE0352B : 0xFF453A) : ink;
-    D2D1_RECT_F lit = inner;
-    lit.right = inner.left + std::max(0.06f * h, (inner.right - inner.left) * level);
-    if (!st.charging) {
-        brush->SetColor(fill);
-        d2d->FillRoundedRectangle(D2D1::RoundedRect(lit, 0.035f * h, 0.035f * h), brush);
-        return;
-    }
-    auto& entries = statusGeo_.batteryCharging;
-    auto it = std::ranges::find_if(entries, [&](const auto& e) { return e.h == h && e.stroke == stroke && e.pct == pct; });
-    if (it == entries.end()) {
-        const D2D1_RECT_F localLit = D2D1::RectF(lit.left - bx0, lit.top - mid, lit.right - bx0, lit.bottom - mid);
-        winrt::com_ptr<ID2D1RoundedRectangleGeometry> levelShape;
-        factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(localLit, 0.035f * h, 0.035f * h), levelShape.put());
-        const float bx = (stroke / 2 + bw) / 2;
-        const winrt::com_ptr<ID2D1PathGeometry> bolt = BuildBatteryBoltGeometry(factory, bx, bh * 0.62f);
-        auto cut = bolt && levelShape ? CombineBatteryGeometry(factory, levelShape.get(), bolt.get()) : nullptr;
-        auto rest = bolt && levelShape ? CombineBatteryGeometry(factory, bolt.get(), levelShape.get()) : nullptr;
-        if (!cut || !rest) {
-            brush->SetColor(fill);
-            d2d->FillRoundedRectangle(D2D1::RoundedRect(lit, 0.035f * h, 0.035f * h), brush);
-            return;
-        }
-        StatusGeometryCache::BatteryEntry entry{h, stroke, pct, std::move(cut), std::move(rest), 0};
-        constexpr size_t kMaxBatteryEntries = 16;
-        if (entries.size() >= kMaxBatteryEntries) {
-            auto victim = std::ranges::min_element(entries, [](const auto& a, const auto& b) { return a.lastUsed < b.lastUsed; });
-            *victim = std::move(entry);
-            it = victim;
-        } else {
-            entries.push_back(std::move(entry));
-            it = entries.end() - 1;
-        }
-    }
-    it->lastUsed = ++statusGeo_.stamp;
-    D2D1_MATRIX_3X2_F previous;
-    d2d->GetTransform(&previous);
-    d2d->SetTransform(D2D1::Matrix3x2F::Translation(bx0, mid) * previous);
-    if (it->cut) {
-        brush->SetColor(fill);
-        d2d->FillGeometry(it->cut.get(), brush);
-    }
-    if (it->rest) {
-        brush->SetColor(ink);
-        d2d->FillGeometry(it->rest.get(), brush);
-    }
-    d2d->SetTransform(previous);
-}
-
-void BarPainter::DrawStatusIcons(ID2D1DeviceContext2* d2d, const SystemStatus& st, D2D1_RECT_F r, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink, bool darkInk)
+// The three icons (statusStyle icons) as the bar's other icons: each in a slot of its own, the bar's
+// pitch apart (BarScene::statusPitch), drawn in one colour: Wi-Fi, the speaker, the battery (battery_glyph.h).
+void BarPainter::DrawStatusIcons(ID2D1DeviceContext2* d2d, const SystemStatus& st, D2D1_RECT_F r, float pitch, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink)
 {
     const bool vertical = r.bottom - r.top > r.right - r.left;
     const float h = vertical ? r.right - r.left : r.bottom - r.top, cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
@@ -515,26 +430,24 @@ void BarPainter::DrawStatusIcons(ID2D1DeviceContext2* d2d, const SystemStatus& s
     statusGeo_.SyncFactory(factory.get());
     ID2D1StrokeStyle* round = RoundStroke(d2d);
     const float stroke = std::max(1.f, h * 0.075f);
-    const float netW = 0.62f * h, speakerW = 0.60f * h, batteryW = 0.68f * h, gap = 0.18f * h, stepY = 0.76f * h;
-    float x = cx - (netW + speakerW + (st.battery ? batteryW + gap : 0) + (st.audio ? 0 : -speakerW - gap) + gap) / 2;
-    float y = cy - float((st.audio ? 1 : 0) + (st.battery ? 1 : 0)) * stepY / 2;
-
-    {
-        const float nx = vertical ? cx - netW / 2 : x, ny = vertical ? y : cy;
-        DrawConnectionSymbol(d2d, Format(h * 0.62f, DWRITE_FONT_WEIGHT_NORMAL, IconFontFamily()), brush, st, nx + netW / 2, ny, h * 0.46f, ink,
-                             D2D1::RectF(nx - h, ny - h / 2, nx + netW + h, ny + h / 2));
-        x += netW + gap;
-        y += stepY;
-    }
-
+    const int slots = 1 + int(st.audio) + int(st.battery);
+    int slot = 0;
+    auto centre = [&] {
+        const float along = (float(slot++) - float(slots - 1) / 2) * pitch;
+        return vertical ? D2D1::Point2F(cx, cy + along) : D2D1::Point2F(cx + along, cy);
+    };
+    const D2D1_POINT_2F net = centre();
+    DrawConnectionSymbol(d2d, Format(h * 0.62f, DWRITE_FONT_WEIGHT_NORMAL, IconFontFamily()), brush, st, net.x, net.y, h * 0.46f, ink,
+                         D2D1::RectF(net.x - h, net.y - h / 2, net.x + h, net.y + h / 2));
     if (st.audio) {
-        DrawStatusSpeakerIcon(d2d, factory.get(), round, brush, ink, vertical ? cx - speakerW / 2 : x, vertical ? y : cy, h, stroke, st);
-        x += speakerW + gap;
-        y += stepY;
+        const D2D1_POINT_2F p = centre();
+        DrawStatusSpeakerIcon(d2d, factory.get(), round, brush, ink, p.x - 0.3f * h, p.y, h, stroke, st);
     }
-
-    if (st.battery)
-        DrawStatusBatteryIcon(d2d, factory.get(), brush, ink, darkInk, vertical ? cx - batteryW / 2 : x, vertical ? y : cy, h, stroke, st);
+    if (st.battery) {
+        const D2D1_POINT_2F p = centre();
+        const float bw = 0.96f * h; // as tall as the fan's bands reach
+        DrawBatteryGlyph(d2d, brush, D2D1::RectF(p.x - bw / 2, p.y - h / 2, p.x + bw / 2, p.y + h / 2), ink, st.batteryPercent, st.charging);
+    }
 }
 
 } // namespace atrium

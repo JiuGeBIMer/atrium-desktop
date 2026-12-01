@@ -324,12 +324,16 @@ void ControlCenter::PaintSlider(Canvas& c, const Theme& t, D2D1_RECT_F card, con
 float ControlCenter::PaintHeader(Canvas& c, const Theme& t, D2D1_RECT_F card, const std::wstring& title, bool on, const std::wstring& toggleId)
 {
     const float cy = card.top + kHeader / 2;
-    const D2D1_RECT_F back = D2D1::RectF(card.left + 12, cy - 16, card.left + 44, cy + 16);
-    const float bh = Hover(c, L"back", hover_ == L"back");
-    c.Fill(back, 16, pressed_ == L"back" ? t.press : Alpha(t.hover, 0.5f + 0.5f * bh));
-    c.Glyph(L"\uE76B", back, 11, t.text);
-    hits_.push_back({back, L"back"});
-    c.Text(title, D2D1::RectF(back.right + 10, cy - 12, card.right - 120, cy + 12), 15, t.text, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    float titleLeft = card.left + kPad + 6;
+    if (!alone_) { // a page alone has no rest to go back to
+        const D2D1_RECT_F back = D2D1::RectF(card.left + 12, cy - 16, card.left + 44, cy + 16);
+        const float bh = Hover(c, L"back", hover_ == L"back");
+        c.Fill(back, 16, pressed_ == L"back" ? t.press : Alpha(t.hover, 0.5f + 0.5f * bh));
+        c.Glyph(L"\uE76B", back, 11, t.text);
+        hits_.push_back({back, L"back"});
+        titleLeft = back.right + 10;
+    }
+    c.Text(title, D2D1::RectF(titleLeft, cy - 12, card.right - 120, cy + 12), 15, t.text, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     c.Line(card.left + kPad + 4, card.top + kHeader, card.right - kPad - 4, card.top + kHeader, t.divider);
     if (toggleId.empty())
         return card.right - kPad;

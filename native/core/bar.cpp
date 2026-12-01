@@ -658,8 +658,12 @@ void Bar::SetStatus(const SystemStatus& status)
 {
     if (status == status_)
         return;
+    // As icons, the status entry has a slot for the speaker and the battery: it widens as they come.
+    const bool slots = settings_.statusStyle == L"icons" && (status.audio != status_.audio || status.battery != status_.battery);
     status_ = status;
     scene_.status = status;
+    if (slots)
+        Relayout();
     Publish();
     UpdateTooltips();
 }

@@ -85,6 +85,14 @@ internal sealed partial class BarSettings
     public bool BarFullscreenHide { get; set; } = true; // always shown: a full-screen app in front (a video, F11) has the screen
     public string BarEdge { get; set; } = "bottom"; // bottom | top | left | right
     public string StatusStyle { get; set; } = "ring"; // ring | icons (network, volume, battery as on the Windows taskbar)
+    public bool MenuBar { get; set; }                        // the menu bar at the top of the main display
+    public string MenuBarStyle { get; set; } = "light";      // light | dark | transparent
+    // The menu bar's entries on its right, in this order; kMenuBarItems in native/core/settings.h.
+    public static readonly string[] MenuBarItemIds =
+        ["atrium", "settings", "files", "ime", "weather", "bluetooth", "battery", "network", "search", "control", "clock"];
+    public List<string> MenuBarItems { get; set; } = [.. MenuBarItemIds];
+    public const int MaxMenuBarApps = 16;
+    public List<PinnedApp> MenuBarApps { get; set; } = []; // apps kept on the menu bar, left of its entries
     // The control centre's optional modules, in order; kControlModules in native/core/settings.h.
     public static readonly string[] ControlModuleIds = ["stage", "energysaver", "darkmode", "hotspot", "dnd", "airplane"];
     public List<string> ControlModules { get; set; } = ["stage"];
@@ -187,6 +195,8 @@ internal sealed partial class BarSettings
         copy.FolderStacks = [.. FolderStacks];
         copy.FolderStackFiles = [.. FolderStackFiles];
         copy.ControlModules = [.. ControlModules];
+        copy.MenuBarItems = [.. MenuBarItems];
+        copy.MenuBarApps = [.. MenuBarApps];
         return copy;
     }
 
@@ -216,7 +226,9 @@ internal sealed partial class BarSettings
         FolderStackFiles.SequenceEqual(o.FolderStackFiles, StringComparer.OrdinalIgnoreCase) &&
         TextColor == o.TextColor && Language == o.Language && AutoHide == o.AutoHide &&
         BarDodge == o.BarDodge && BarReserve == o.BarReserve && BarFullscreenHide == o.BarFullscreenHide &&
-        BarEdge == o.BarEdge && StatusStyle == o.StatusStyle && ControlModules.SequenceEqual(o.ControlModules) && NotifyTimeout == o.NotifyTimeout &&
+        BarEdge == o.BarEdge && StatusStyle == o.StatusStyle && MenuBar == o.MenuBar && MenuBarStyle == o.MenuBarStyle &&
+        MenuBarItems.SequenceEqual(o.MenuBarItems) && MenuBarApps.SequenceEqual(o.MenuBarApps) &&
+        ControlModules.SequenceEqual(o.ControlModules) && NotifyTimeout == o.NotifyTimeout &&
         NotifyAlways == o.NotifyAlways &&
         NotifyHideBody == o.NotifyHideBody && NotifyFullscreen == o.NotifyFullscreen &&
         ImeStatus == o.ImeStatus && ImeBubble == o.ImeBubble &&

@@ -1120,6 +1120,22 @@
   "Show start button on the taskbar": "在任务栏显示开始按钮",
   "Hide app names": "隐藏应用名称",
   "Hide app names in Start menu": "在开始菜单中隐藏应用名称",
-  "Hide app names in Launchpad": "在启动台中隐藏应用名称"
+  "Hide app names in Launchpad": "在启动台中隐藏应用名称",
+  "Menu bar": "菜单栏",
+  "Menu bar style": "菜单栏样式",
+  "Transparent": "透明",
+  "Control centre": "控制中心",
+  "Date and time": "日期和时间",
+  "Show on the menu bar": "在菜单栏显示",
+  "Battery and Bluetooth only show where the computer has them. The weather is fetched every half hour while it shows.": "电池和蓝牙只在电脑有对应硬件时显示。显示天气时每半小时获取一次。",
+  "A menu bar at the top of the main display, as on macOS: Atrium at the left opens these settings, the status and time are on the right. Maximized windows end below it.": "像 macOS 一样在主显示器顶部显示菜单栏：左侧的 Atrium 打开设置，右侧是状态和时间。最大化的窗口停在它下面。",
+  "Apps on the menu bar": "菜单栏上的应用",
+  "No apps on the menu bar": "菜单栏上还没有应用",
+  "Choose them in Launchpad. They sit left of the menu bar's entries as in the tray: an app's tray icon, its red dot for news, its clicks and its menu.": "在启动台里挑选。它们排在菜单栏右侧项目的左边，和托盘一样：显示应用的托盘图标，有新消息时出现小红点，点击和右键菜单也和托盘一致。",
+  "Choose apps for the menu bar": "选择放在菜单栏上的应用",
+  "Choose apps Stage Manager leaves alone": "选择台前调度不管理的应用",
+  "At the left, where macOS has its Apple menu: a click opens these settings.": "在最左边，相当于 macOS 苹果菜单的位置：点击打开设置中心。",
+  "Opens Windows' Settings.": "打开 Windows 设置。",
+  "Opens File Explorer.": "打开文件资源管理器。"
  }
 }

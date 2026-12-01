@@ -226,7 +226,7 @@ private:
     struct LayoutMetrics;
     HMONITOR ResolveRelayoutMonitor(MONITORINFO& mi);
     bool ResolveLayoutTarget(RelayoutTarget& out);
-    void FitAppStrip(LayoutMetrics& m, float scale, int screenW, int maxW, int rightPlates, int statusExtra);
+    void FitAppStrip(LayoutMetrics& m, float scale, int screenW, int maxW, int rightPlates, int statusSlots);
     LayoutMetrics ComputeLayoutMetrics(const RelayoutTarget& target);
     BarScene InitLayoutScene(const RelayoutTarget& target, const LayoutMetrics& m) const;
     void ResolveTaskIcon(const TaskItem& t, int iconPx, std::map<std::wstring, CachedIcon>& keep, SceneItem& it);

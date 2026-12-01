@@ -284,6 +284,48 @@ void SettingsServer::Serve(HANDLE pipe)
     }
 }
 
+void SettingsServer::FinishPick(uint64_t id, std::string reply)
+{
+    std::lock_guard g(pickLock_);
+    if (const auto it = picks_.find(id); it != picks_.end())
+        it->second = std::move(reply);
+}
+
+// pick-apps and pick-result (no settings change: no txn_); nullopt for any other request.
+std::optional<std::string> SettingsServer::HandlePick(const std::wstring& op, const json::JsonObject& o)
+{
+    if (op == L"pick-apps") {
+        // Launchpad opens to choose apps; the answer is asked for with pick-result (a pick takes the user's time).
+        if (!host_)
+            return Reply(L"error", L"no host window");
+        const PickPurpose purpose = o.GetNamedString(L"for", L"") == L"stage" ? PickPurpose::Stage : PickPurpose::MenuBar;
+        uint64_t id = 0;
+        {
+            std::lock_guard g(pickLock_);
+            id = ++pickSeq_;
+            picks_[id] = std::nullopt;
+        }
+        PostMessageW(host_, WM_ATRIUM_PICK_APPS, WPARAM(id), LPARAM(purpose));
+        json::JsonObject r;
+        r.SetNamedValue(L"op", json::JsonValue::CreateStringValue(L"ok"));
+        r.SetNamedValue(L"id", json::JsonValue::CreateNumberValue(double(id)));
+        return Narrow(std::wstring(r.Stringify()));
+    }
+    if (op == L"pick-result") {
+        const auto id = uint64_t(o.GetNamedNumber(L"id", 0));
+        std::lock_guard g(pickLock_);
+        const auto it = picks_.find(id);
+        if (it == picks_.end())
+            return Reply(L"error", L"unknown pick");
+        if (!it->second)
+            return Reply(L"pending");
+        std::string reply = std::move(*it->second);
+        picks_.erase(it);
+        return reply;
+    }
+    return std::nullopt;
+}
+
 std::string SettingsServer::Handle(const std::string& request)
 {
     json::JsonObject o{nullptr};
@@ -304,6 +346,8 @@ std::string SettingsServer::Handle(const std::string& request)
         SendMessageTimeoutW(host_, WM_ATRIUM_ADD_WIDGET, WPARAM(widgetKind), LPARAM(widgetSize), SMTO_ABORTIFHUNG, 3000, &added);
         return added ? Reply(L"ok") : Reply(L"error", L"no room for another widget");
     }
+    if (std::optional<std::string> reply = HandlePick(op, o))
+        return *reply;
 
     std::lock_guard t(txn_);
     Settings saved, current;

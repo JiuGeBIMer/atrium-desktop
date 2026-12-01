@@ -49,7 +49,7 @@ internal sealed partial class BarFace
     private readonly SolidColorBrush _inkBrush = new(), _plateBrush = new(), _dotBrush = new(), _sepBrush = new(), _haloBrush = new();
     private (MainWindow.BarGeometry Geometry, bool Dark, int Apps, int Running, double Magnify, double Zoom, double X, double Y,
              StatusLook Status)? _layout;
-    private (double X, double Y, double Size, bool Icons, Color Ink)? _statusAt;
+    private (double X, double Y, double Size, double Pitch, bool Icons, Color Ink)? _statusAt;
     private (double X, double Y, double Size, Color Ink)? _imeAt;
     private (string Glyph, string Prev, double Fade) _imeState = ("中", "", 1);
 
@@ -91,8 +91,8 @@ internal sealed partial class BarFace
     // The status entry in another state (the status page's demonstration), where Layout put it.
     public void ShowStatus(StatusLook status)
     {
-        if (_statusAt is not var (x, y, size, icons, ink)) return;
-        if (icons) _statusIcons.Update(size, ink, status);
+        if (_statusAt is not var (x, y, size, pitch, icons, ink)) return;
+        if (icons) _statusIcons.Update(size, ink, status, pitch);
         else _status.Update(size, ink, status);
         Canvas.SetLeft(icons ? _statusIcons : _status, x);
         Canvas.SetTop(icons ? _statusIcons : _status, y);
@@ -351,7 +351,7 @@ internal sealed partial class BarFace
         {
             // The three icons are centred on the wider entry (an icon square drawn past its sides).
             var (x, y, size) = Item(l.StatusX + l.StatusExtra / 2);
-            _statusAt = (x, y, size, icons, inkColor);
+            _statusAt = (x, y, size, size * l.Pitch / l.Icon, icons, inkColor);
             ShowStatus(status);
         }
 
@@ -491,6 +491,9 @@ internal sealed partial class StatusGlyph : Canvas
         s.Muted || s.Volume == 0 ? "\uE74F" : s.Volume < 34 ? "\uE993" : s.Volume < 67 ? "\uE994" : "\uE995";
 
     // The bolt (BarPainter's chargingBolt_): six points in a unit square.
+    // battery_glyph.cpp's bolt, its height 1.
+    internal static readonly (double X, double Y)[] BatteryBoltPoints =
+        [(0.12, -0.5), (-0.27, 0.06), (-0.02, 0.06), (-0.12, 0.5), (0.27, -0.06), (0.02, -0.06)];
     internal static readonly (double X, double Y)[] BoltPoints = [(0.18, -0.5), (-0.4, 0.08), (-0.02, 0.08), (-0.18, 0.5), (0.4, -0.08), (0.02, -0.08)];
 
     public void Update(double h, Color ink, StatusLook s)
@@ -606,8 +609,8 @@ internal sealed partial class WifiFan : Canvas
 }
 
 // The status entry as the Windows taskbar shows it (BarPainter::DrawStatusIcons), centred on an
-// h x h square and wider than it: the network, the speaker with a wave for each third of the
-// volume, the battery with its level (a bolt cut out of it while charging).
+// h x h square: the network, the speaker with a wave for each third of the volume, the battery with
+// its level (a bolt cut out of it while charging; battery_glyph.h), each in a slot `pitch` apart.
 internal sealed partial class StatusIcons : Canvas
 {
     private readonly WifiFan _fan = new();
@@ -615,16 +618,15 @@ internal sealed partial class StatusIcons : Canvas
     private readonly Path _cone = new() { IsHitTestVisible = false, StrokeLineJoin = PenLineJoin.Round };
     private readonly Path[] _waves = [StatusGlyph.Stroke(), StatusGlyph.Stroke(), StatusGlyph.Stroke()];
     private readonly Path _cross = StatusGlyph.Stroke();
-    private readonly Path _body = new() { IsHitTestVisible = false }, _nub = new() { IsHitTestVisible = false }, _fill = new() { IsHitTestVisible = false };
-    private readonly SolidColorBrush _onBrush = new(), _coneBrush = new(), _waveOffBrush = new(), _outlineBrush = new(), _lowBrush = new();
+    private readonly BatteryGlyph _battery = new();
+    private readonly SolidColorBrush _onBrush = new(), _coneBrush = new();
 
     public StatusIcons()
     {
         IsHitTestVisible = false;
         _cone.Fill = _cone.Stroke = _coneBrush;
         _cross.Stroke = _onBrush;
-        _body.Stroke = _nub.Fill = _outlineBrush;
-        foreach (var e in new UIElement[] { _fan, _wired, _cone, _waves[0], _waves[1], _waves[2], _cross, _body, _nub, _fill }) Children.Add(e);
+        foreach (var e in new UIElement[] { _fan, _wired, _cone, _waves[0], _waves[1], _waves[2], _cross, _battery }) Children.Add(e);
     }
 
     private static PathFigure Figure(ReadOnlySpan<Point> pts)
@@ -634,12 +636,13 @@ internal sealed partial class StatusIcons : Canvas
         return f;
     }
 
-    public void Update(double h, Color ink, StatusLook s)
+    public void Update(double h, Color ink, StatusLook s, double pitch)
     {
         Width = Height = h;
         double cy = h / 2, stroke = Math.Max(0.75, h * 0.075);
-        double netW = 0.62 * h, speakerW = 0.60 * h, batteryW = 0.68 * h, gap = 0.18 * h;
-        double x = h / 2 - (netW + speakerW + (s.Battery ? batteryW + gap : 0) + gap) / 2;
+        int slots = 2 + (s.Battery ? 1 : 0), slot = 0;
+        double Centre() => h / 2 + (slot++ - (slots - 1) / 2.0) * pitch;
+        double netW = 0.62 * h, x = Centre() - netW / 2;
         _onBrush.Color = ink;
         var on = _onBrush;
 
@@ -656,9 +659,9 @@ internal sealed partial class StatusIcons : Canvas
             int lit = !s.Connected ? -1 : s.Lit;
             _fan.Update(x + netW / 2, cy, h * 0.46, lit, ink, StatusGlyph.Fade(ink, lit < 0 ? 0.32 : 0.24));
         }
-        x += netW + gap;
+        x = Centre() - 0.3 * h;
 
-        // The speaker: a cone, a wave for each third of the volume (the others faint); muted, a cross.
+        // The speaker: a cone, a wave for each third of the volume; muted, a cross.
         _cone.Data = new PathGeometry
         {
             Figures =
@@ -674,13 +677,12 @@ internal sealed partial class StatusIcons : Canvas
         _cone.StrokeThickness = stroke * 0.6;
         double ox = x + 0.25 * h;
         int waves = s.Volume <= 0 ? 0 : s.Volume < 34 ? 1 : s.Volume < 67 ? 2 : 3;
-        _waveOffBrush.Color = StatusGlyph.Fade(ink, 0.24);
         for (int i = 0; i < 3; i++)
         {
-            _waves[i].Visibility = s.Muted ? Visibility.Collapsed : Visibility.Visible;
+            _waves[i].Visibility = s.Muted || i >= waves ? Visibility.Collapsed : Visibility.Visible;
             double r = (0.11 + 0.105 * i) * h;
             _waves[i].Data = StatusGlyph.Arc(ox, cy, r, -43, 86);
-            _waves[i].Stroke = i < waves ? on : _waveOffBrush;
+            _waves[i].Stroke = on;
             _waves[i].StrokeThickness = stroke;
         }
         _cross.Visibility = s.Muted ? Visibility.Visible : Visibility.Collapsed;
@@ -697,44 +699,16 @@ internal sealed partial class StatusIcons : Canvas
             _cross.Data = g;
             _cross.StrokeThickness = stroke;
         }
-        x += speakerW + gap;
-
-        // The battery: an outline and its nub, the level inside (red when low), a bolt cut out of it
-        // while charging (and drawn where there is no level).
-        foreach (var p in new[] { _body, _nub, _fill }) p.Visibility = s.Battery ? Visibility.Visible : Visibility.Collapsed;
+        // The battery (battery_glyph.h), as wide as the fan's bands reach high.
+        _battery.Visibility = s.Battery ? Visibility.Visible : Visibility.Collapsed;
         if (!s.Battery) return;
-        double bw = 0.58 * h, bh = 0.36 * h, rad = 0.09 * h;
-        var body = new Rect(x + stroke / 2, cy - bh / 2, bw - stroke / 2, bh);
-        _outlineBrush.Color = StatusGlyph.Fade(ink, 0.9);
-        _body.Data = RoundRect(body, rad);
-        _body.StrokeThickness = stroke;
-        _nub.Data = RoundRect(new Rect(body.Right + 0.03 * h, cy - 0.075 * h, 0.05 * h, 0.15 * h), 0.02 * h);
-        double pad = stroke + 0.035 * h, level = Math.Clamp(s.Percent / 100.0, 0, 1);
-        var inner = new Rect(body.Left + pad, body.Top + pad, Math.Max(0, body.Width - 2 * pad), Math.Max(0, body.Height - 2 * pad));
-        var levelRect = new Rect(inner.Left, inner.Top, Math.Max(0.06 * h, inner.Width * level), inner.Height);
-        var shape = new GeometryGroup { FillRule = FillRule.EvenOdd };
-        shape.Children.Add(RoundRect(levelRect, 0.035 * h));
-        if (s.Charging)
-        {
-            double bx = (body.Left + body.Right) / 2, k = bh * 0.62;
-            shape.Children.Add(new PathGeometry
-            {
-                Figures = { Figure([.. StatusGlyph.BoltPoints.Select(p => new Point(bx + p.X * k, cy + p.Y * k * 1.5))]) },
-            });
-        }
-        _fill.Data = shape;
-        if (s.Low)
-        {
-            _lowBrush.Color = StatusGlyph.Red(ink);
-            _fill.Fill = _lowBrush;
-        }
-        else
-        {
-            _fill.Fill = on;
-        }
+        double w = 0.96 * h;
+        _battery.Update(w, ink, s.Percent, s.Charging);
+        SetLeft(_battery, Centre() - w / 2);
+        SetTop(_battery, cy - _battery.Height / 2);
     }
 
-    private static PathGeometry RoundRect(Rect r, double radius)
+    internal static PathGeometry RoundRect(Rect r, double radius)
     {
         radius = Math.Min(radius, Math.Min(r.Width, r.Height) / 2);
         var f = new PathFigure { StartPoint = new Point(r.Left + radius, r.Top), IsClosed = true, IsFilled = true };

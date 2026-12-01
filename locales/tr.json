@@ -1118,6 +1118,22 @@
   "Show start button on the taskbar": "Görev çubuğunda Başlat düğmesini göster",
   "Hide app names": "Uygulama adlarını gizle",
   "Hide app names in Start menu": "Başlat menüsünde uygulama adlarını gizle",
-  "Hide app names in Launchpad": "Launchpad'de uygulama adlarını gizle"
+  "Hide app names in Launchpad": "Launchpad'de uygulama adlarını gizle",
+  "Menu bar": "Menü çubuğu",
+  "Menu bar style": "Menü çubuğu stili",
+  "Transparent": "Saydam",
+  "Control centre": "Denetim Merkezi",
+  "Date and time": "Tarih ve saat",
+  "Show on the menu bar": "Menü çubuğunda göster",
+  "Battery and Bluetooth only show where the computer has them. The weather is fetched every half hour while it shows.": "Pil ve Bluetooth yalnızca bilgisayarda varsa gösterilir. Hava durumu gösterildiği sürece yarım saatte bir alınır.",
+  "A menu bar at the top of the main display, as on macOS: Atrium at the left opens these settings, the status and time are on the right. Maximized windows end below it.": "macOS'taki gibi ana ekranın üstünde bir menü çubuğu: soldaki Atrium bu ayarları açar, sağda durum ve saat bulunur. Ekranı kaplayan pencereler onun altında biter.",
+  "Apps on the menu bar": "Menü çubuğundaki uygulamalar",
+  "No apps on the menu bar": "Menü çubuğunda uygulama yok",
+  "Choose them in Launchpad. They sit left of the menu bar's entries as in the tray: an app's tray icon, its red dot for news, its clicks and its menu.": "Bunları Launchpad'de seçin. Menü çubuğunun öğelerinin solunda tepsideki gibi dururlar: uygulamanın tepsi simgesi, yenilikler için kırmızı nokta, tıklamaları ve menüsü.",
+  "Choose apps for the menu bar": "Menü çubuğu için uygulama seçin",
+  "Choose apps Stage Manager leaves alone": "Sahne Yöneticisi'nin dokunmayacağı uygulamaları seçin",
+  "At the left, where macOS has its Apple menu: a click opens these settings.": "Solda, macOS'taki Apple menüsünün yerinde: tıklamak bu ayarları açar.",
+  "Opens Windows' Settings.": "Windows Ayarları'nı açar.",
+  "Opens File Explorer.": "Dosya Gezgini'ni açar."
  }
 }

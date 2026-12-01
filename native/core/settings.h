@@ -14,6 +14,10 @@
 
 namespace atrium {
 
+// The menu bar's entries (menuBarItems): Atrium at its left, then those on its right, from the left.
+inline constexpr const wchar_t* kMenuBarItems[] = {L"atrium",  L"settings", L"files",  L"ime",     L"weather", L"bluetooth",
+                                                   L"battery", L"network",  L"search", L"control", L"clock"};
+
 // The control centre's optional modules (controlModules), in the settings app's order.
 inline constexpr const wchar_t* kControlModules[] = {L"stage", L"energysaver", L"darkmode", L"hotspot", L"dnd", L"airplane"};
 
@@ -92,6 +96,11 @@ struct Settings {
     bool barFullscreenHide = true;   // always shown: a full-screen app in front (a video, F11) has the screen, the bar goes (#134)
     std::wstring barEdge = L"bottom"; // bottom | top | left | right
     std::wstring statusStyle = L"ring"; // the status entry: ring (a ring round the Wi-Fi fan) | icons (network, volume, battery)
+    // The menu bar at the top of the main display (ui/menu_bar.h), as macOS's: light | dark (acrylic) | transparent.
+    bool menuBar = false;
+    std::wstring menuBarStyle = L"light";
+    std::vector<std::wstring> menuBarItems{std::begin(kMenuBarItems), std::end(kMenuBarItems)}; // shown on its right (kMenuBarItems)
+    std::vector<PinnedApp> menuBarApps; // apps kept on the menu bar, left of its entries (max 16)
     std::vector<std::wstring> controlModules{L"stage"}; // the control centre's optional modules, in order (kControlModules)
     // One Dock, summoned at another display's bottom edge, as on macOS.
     std::wstring dockDisplayMode = L"follow"; // follow (at the active display) | primary | fixed | all
