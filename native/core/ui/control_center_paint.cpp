@@ -152,6 +152,7 @@ void ControlCenter::Paint(Canvas& c)
     c.EndGroup();
     c.Unclip();
     surface_.SetShapes(shapes, he < 1 || e < 1);
+    RehoverAfterScroll();
 
     // At rest, clicks outside the glass reach what is under it.
     surface_.SetRegion(he >= 1 && e >= 1 ? card : D2D1_RECT_F{});
@@ -393,17 +394,38 @@ void ControlCenter::PaintWifi(Canvas& c, const Theme& t, D2D1_RECT_F card)
     if (!on || networks_.empty())
         PaintWifiEmpty(c, t, w, y);
     const bool showLocPrompt = on && scanned_ && wifiListAccessDenied_ && !networks_.empty();
-    const int maxAvail = std::clamp(int((card.bottom - y - kFooter - 6) / kRowH), 1, kMaxRows);
-    const int maxRows = showLocPrompt ? std::max(0, maxAvail - 2) : maxAvail;
-    for (int i = 0; on && i < maxRows && i < int(networks_.size()); ++i) {
-        PaintWifiRow(c, t, networks_[size_t(i)], i, w, y);
-        y += kRowH;
-    }
+    const float promptH = showLocPrompt ? 2 * kRowH : 0.f;
+    const int rows = std::clamp(int((card.bottom - y - promptH - kFooter - 6) / kRowH), 1, kListRows);
+    const auto connected = std::ranges::find_if(networks_, [](const WifiNetwork& n) { return n.connected; });
+    y = PaintList(c, t, List::Wifi, y, on ? int(networks_.size()) : 0, kRowH, rows, connected == networks_.end() ? -1 : int(connected - networks_.begin()),
+                  [&](int i, float ry) { PaintWifiRow(c, t, networks_[size_t(i)], i, w, ry); });
     if (showLocPrompt)
         PaintWifiLocationPrompt(c, t, w, y);
     c.Line(kPad + 4, y + 2, w - kPad - 4, y + 2, t.divider);
     Link(c, t, L"netsettings", Tr(L"Network & Internet settings"), kPad - 4, w / 2 + 20, y, 0);
     Link(c, t, L"netlist", Tr(L"More Wi-Fi networks"), w / 2 + 28, w - kPad + 4, y, 2);
+}
+
+void ControlCenter::PaintBluetoothRow(Canvas& c, const Theme& t, const BluetoothDevice& d, int i, float w, float y)
+{
+    const D2D1_RECT_F row = D2D1::RectF(kPad - 4, y + 2, w - kPad + 4, y + kRowH - 2);
+    const std::wstring id = L"bt:" + std::to_wstring(i);
+    const float hv = Hover(c, id, hover_ == id);
+    if (hv > 0.001f)
+        c.Fill(row, (row.bottom - row.top) / 2, Alpha(pressed_ == id ? t.press : t.hover, hv));
+    const float cy = (row.top + row.bottom) / 2;
+    const D2D1_RECT_F disc = D2D1::RectF(row.left + 8, cy - 14, row.left + 36, cy + 14);
+    c.Circle((disc.left + disc.right) / 2, cy, 14, d.connected ? t.accent : Alpha(t.text, 0.14f));
+    const bool halo = c.halo;
+    c.halo = false;
+    c.Glyph(L"\uE702", disc, 12, d.connected ? D2D1::ColorF(1, 1, 1, 0.98f) : t.text);
+    c.halo = halo;
+    const std::wstring name = private_ ? TrFormat(L"Bluetooth device %d", i + 1) : d.name;
+    c.Text(name, D2D1::RectF(disc.right + 10, row.top, row.right - 80, row.bottom), 13.5f, t.text,
+           d.connected ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL);
+    c.Text(d.connected ? Tr(L"Connected") : Tr(L"Not connected"), D2D1::RectF(row.right - 80, row.top, row.right - 12, row.bottom), 12,
+           d.connected ? t.accent : t.faint, d.connected ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL, 2);
+    hits_.push_back({row, id});
 }
 
 void ControlCenter::PaintBluetooth(Canvas& c, const Theme& t, D2D1_RECT_F card)
@@ -421,29 +443,11 @@ void ControlCenter::PaintBluetooth(Canvas& c, const Theme& t, D2D1_RECT_F card)
         message(Tr(L"Bluetooth is off"));
     else if (devices_.empty())
         message(devicesRead_ ? Tr(L"No paired devices") : Tr(L"Reading devices…"));
-    const int maxRows = std::clamp(int((card.bottom - y - kFooter - 6) / kRowH), 1, kMaxRows);
-    for (int i = 0; radios_.btOn && i < maxRows && i < int(devices_.size()); ++i) {
-        const BluetoothDevice& d = devices_[size_t(i)];
-        const D2D1_RECT_F row = D2D1::RectF(kPad - 4, y + 2, w - kPad + 4, y + kRowH - 2);
-        const std::wstring id = L"bt:" + std::to_wstring(i);
-        const float hv = Hover(c, id, hover_ == id);
-        if (hv > 0.001f)
-            c.Fill(row, (row.bottom - row.top) / 2, Alpha(pressed_ == id ? t.press : t.hover, hv));
-        const float cy = (row.top + row.bottom) / 2;
-        const D2D1_RECT_F disc = D2D1::RectF(row.left + 8, cy - 14, row.left + 36, cy + 14);
-        c.Circle((disc.left + disc.right) / 2, cy, 14, d.connected ? t.accent : Alpha(t.text, 0.14f));
-        const bool halo = c.halo;
-        c.halo = false;
-        c.Glyph(L"\uE702", disc, 12, d.connected ? D2D1::ColorF(1, 1, 1, 0.98f) : t.text);
-        c.halo = halo;
-        const std::wstring name = private_ ? TrFormat(L"Bluetooth device %d", i + 1) : d.name;
-        c.Text(name, D2D1::RectF(disc.right + 10, row.top, row.right - 80, row.bottom), 13.5f, t.text,
-               d.connected ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL);
-        c.Text(d.connected ? Tr(L"Connected") : Tr(L"Not connected"), D2D1::RectF(row.right - 80, row.top, row.right - 12, row.bottom), 12,
-               d.connected ? t.accent : t.faint, d.connected ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL, 2);
-        hits_.push_back({row, id});
-        y += kRowH;
-    }
+    const int rows = std::clamp(int((card.bottom - y - kFooter - 6) / kRowH), 1, kListRows);
+    const auto connected = std::ranges::find_if(devices_, [](const BluetoothDevice& d) { return d.connected; });
+    y = PaintList(c, t, List::Bluetooth, y, radios_.btOn ? int(devices_.size()) : 0, kRowH, rows,
+                  connected == devices_.end() ? -1 : int(connected - devices_.begin()),
+                  [&](int i, float ry) { PaintBluetoothRow(c, t, devices_[size_t(i)], i, w, ry); });
     c.Line(kPad + 4, y + 2, w - kPad - 4, y + 2, t.divider);
     Link(c, t, L"btsettings", Tr(L"Bluetooth & devices settings"), kPad - 4, w / 2 + 40, y, 0);
 }
@@ -540,12 +544,16 @@ void ControlCenter::PaintSound(Canvas& c, const Theme& t, D2D1_RECT_F card)
         c.Text(text, D2D1::RectF(kPad, y, w - kPad, y + h), 13, t.subtext, DWRITE_FONT_WEIGHT_NORMAL, 1);
         y += h;
     };
+    // Glass shorter than the page (a small work area): the two lists give up rows, the longer first.
+    int outRows = std::clamp(int(outputs_.size()), 1, kListRows), appRows = std::clamp(int(apps_.size()), 1, kListRows);
+    const float room = card.bottom - y - kSection - kFooter - 6;
+    while ((outRows > 1 || appRows > 1) && float(outRows) * kRowH + float(appRows) * kAppRowH > room)
+        --(outRows > appRows ? outRows : appRows); // even: the mixer gives first
     if (outputs_.empty())
         message(audioRead_ ? Tr(L"No output device") : Tr(L"Reading…"), kRowH);
-    for (int i = 0; i < kMaxOutputs && i < int(outputs_.size()); ++i) {
-        PaintSoundOutputRow(c, t, outputs_[size_t(i)], i, w, y);
-        y += kRowH;
-    }
+    const auto current = std::ranges::find_if(outputs_, [](const AudioOutput& o) { return o.isDefault; });
+    y = PaintList(c, t, List::Outputs, y, int(outputs_.size()), kRowH, outRows, current == outputs_.end() ? -1 : int(current - outputs_.begin()),
+                  [&](int i, float ry) { PaintSoundOutputRow(c, t, outputs_[size_t(i)], i, w, ry); });
 
     // The volume mixer.
     c.Line(kPad + 4, y + 2, w - kPad - 4, y + 2, t.divider);
@@ -554,11 +562,7 @@ void ControlCenter::PaintSound(Canvas& c, const Theme& t, D2D1_RECT_F card)
     appTracks_.assign(apps_.size(), D2D1_RECT_F{});
     if (apps_.empty())
         message(audioRead_ ? Tr(L"No apps are playing sound") : Tr(L"Reading…"), kAppRowH);
-    const int maxApps = std::clamp(int((card.bottom - y - kFooter - 6) / kAppRowH), 1, kMaxApps);
-    for (int i = 0; i < maxApps && i < int(apps_.size()); ++i) {
-        PaintSoundAppRow(c, t, apps_[size_t(i)], i, w, y);
-        y += kAppRowH;
-    }
+    y = PaintList(c, t, List::Apps, y, int(apps_.size()), kAppRowH, appRows, -1, [&](int i, float ry) { PaintSoundAppRow(c, t, apps_[size_t(i)], i, w, ry); });
     c.Line(kPad + 4, y + 2, w - kPad - 4, y + 2, t.divider);
     Link(c, t, L"soundsettings", Tr(L"More sound settings"), kPad - 4, w / 2 + 10, y, 0);
     Link(c, t, L"mixer", Tr(L"Volume mixer settings"), w / 2 + 18, w - kPad + 4, y, 2);
@@ -650,11 +654,10 @@ void ControlCenter::PaintCast(Canvas& c, const Theme& t, D2D1_RECT_F card)
                t.subtext, DWRITE_FONT_WEIGHT_NORMAL, 1);
         y += kRowH;
     }
-    const int maxDisplays = std::clamp(int((card.bottom - y - kSection - kModeH - kFooter - 6) / kRowH), 1, kMaxDisplays);
-    for (int i = 0; i < maxDisplays && i < int(displays_.size()); ++i) {
-        PaintCastDisplayRow(c, t, displays_[size_t(i)], i, w, y);
-        y += kRowH;
-    }
+    const int rows = std::clamp(int((card.bottom - y - kSection - kModeH - kFooter - 6) / kRowH), 1, kListRows);
+    const auto shown = std::ranges::find_if(displays_, [&](const WirelessDisplay& d) { return d.id == projecting_; });
+    y = PaintList(c, t, List::Displays, y, int(displays_.size()), kRowH, rows, shown == displays_.end() ? -1 : int(shown - displays_.begin()),
+                  [&](int i, float ry) { PaintCastDisplayRow(c, t, displays_[size_t(i)], i, w, ry); });
     PaintCastModes(c, t, w, y);
     y += kSection + kModeH;
     c.Line(kPad + 4, y + 2, w - kPad - 4, y + 2, t.divider);

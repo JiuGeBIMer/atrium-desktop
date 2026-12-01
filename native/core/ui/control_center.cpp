@@ -114,28 +114,28 @@ float ControlCenter::MainHeight() const { return kTopH + kGap + ModulesHeight() 
 float ControlCenter::PageHeight(Page page) const
 {
     if (page == Page::Sound) {
-        int outs = std::clamp(int(outputs_.size()), 1, kMaxOutputs), apps = std::clamp(int(apps_.size()), 1, kMaxApps);
+        int outs = std::clamp(int(outputs_.size()), 1, kListRows), apps = std::clamp(int(apps_.size()), 1, kListRows);
         return kHeader + float(outs) * kRowH + kSection + float(apps) * kAppRowH + kFooter + 6;
     }
     if (page == Page::Cast)
-        return kHeader + float(std::clamp(int(displays_.size()), 1, kMaxDisplays)) * kRowH + kSection + kModeH + kFooter + 6;
+        return kHeader + float(std::clamp(int(displays_.size()), 1, kListRows)) * kRowH + kSection + kModeH + kFooter + 6;
     size_t n = page == Page::Wifi ? networks_.size() : devices_.size();
     bool off = page == Page::Wifi ? radiosRead_ && !radios_.wifiOn : !radios_.btOn;
-    int rows = off ? 1 : std::clamp(int(n), 1, kMaxRows);
+    int rows = off ? 1 : std::clamp(int(n), 1, kListRows);
     if (page == Page::Wifi && !off && scanned_) {
         if (networks_.empty() && wifiStatus_ == WifiListStatus::AccessDenied)
             rows = 2;
         else if (!networks_.empty() && wifiListAccessDenied_)
-            rows = std::min(int(kMaxRows), int(n) + 2);
+            rows = std::min(int(n), kListRows) + 2; // the location prompt under the list
     }
     return kHeader + float(rows) * kRowH + kFooter + 6;
 }
 
 float ControlCenter::MaxHeight() const
 {
-    return std::max({MainHeight(), kHeader + float(kMaxRows) * kRowH + kFooter + 6,
-                     kHeader + float(kMaxOutputs) * kRowH + kSection + float(kMaxApps) * kAppRowH + kFooter + 6,
-                     kHeader + float(kMaxDisplays) * kRowH + kSection + kModeH + kFooter + 6});
+    return std::max({MainHeight(), kHeader + float(kListRows + 2) * kRowH + kFooter + 6,
+                     kHeader + float(kListRows) * kRowH + kSection + float(kListRows) * kAppRowH + kFooter + 6,
+                     kHeader + float(kListRows) * kRowH + kSection + kModeH + kFooter + 6});
 }
 
 D2D1_SIZE_F ControlCenter::Size() const { return D2D1::SizeF(kW, MaxHeight()); }
@@ -174,6 +174,7 @@ void ControlCenter::Open(RECT anchor, RECT bar, Panel panel)
     pressed_.clear();
     dragging_.clear();
     hoverAnim_.clear();
+    ResetLists(Page::Main);
     alone_ = panel != Panel::All;
     page_ = fromPage_ = panel == Panel::Wifi ? Page::Wifi : panel == Panel::Bluetooth ? Page::Bluetooth : Page::Main;
     pageMs_ = ClockMs();
@@ -249,6 +250,8 @@ void ControlCenter::ShowPage(Page page)
     fromPage_ = page_;
     page_ = page;
     pageMs_ = ClockMs();
+    if (page != Page::Main)
+        ResetLists(page); // a page opens at its top, with its current row in view
     hover_.clear();
     Place();
     surface_.Invalidate();
@@ -707,8 +710,12 @@ bool ControlCenter::HandleLeftUp(POINT pt)
 
 bool ControlCenter::HandleMouseWheel(WPARAM w, POINT pt)
 {
+    if (page_ != Page::Main) {
+        ScrollListAt(pt, GET_WHEEL_DELTA_WPARAM(w));
+        return true;
+    }
     const int notches = GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA;
-    if (!notches || page_ != Page::Main)
+    if (!notches)
         return true;
     const std::wstring hit = HitAt(surface_.ScreenToContent(pt));
     if (hit == L"bright" && brightness_ >= 0) {

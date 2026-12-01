@@ -15,8 +15,10 @@
 #include "shell/radios.h"
 #include "shell/system_status.h"
 #include "shell/wifi.h"
+#include "ui/list_scroll.h"
 #include "ui/surface.h"
 
+#include <array>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -80,7 +82,9 @@ private:
     static constexpr UINT_PTR kStatusTimer = 1, kRadioRefreshTimer = 2, kWifiAgainTimer = 3;
     static constexpr UINT WM_CC_MODULES = WM_APP + 0x5A; // the system's switches were read (moduleSlot_)
     static constexpr float kSliderH = 68, kHeader = 58, kFooter = 46, kSection = 30, kAppRowH = 50, kModeH = 78;
-    static constexpr int kMaxRows = 6, kMaxOutputs = 4, kMaxApps = 5, kMaxDisplays = 4;
+    // Every page's list shows at most kListRows rows; more scroll within (PaintList).
+    static constexpr int kListRows = 6;
+    enum class List { Wifi, Bluetooth, Outputs, Apps, Displays, Count };
     static constexpr double kPageMs = 320;
     struct Worker {
         void Post(std::wstring key, std::function<void()> task)
@@ -137,12 +141,20 @@ private:
     void PaintWifiEmpty(Canvas& c, const Theme& t, float w, float& y);
     void PaintWifiLocationPrompt(Canvas& c, const Theme& t, float w, float& y);
     void PaintBluetooth(Canvas& c, const Theme& t, D2D1_RECT_F card);
+    void PaintBluetoothRow(Canvas& c, const Theme& t, const BluetoothDevice& d, int i, float w, float y);
     void PaintSound(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintSoundOutputRow(Canvas& c, const Theme& t, const AudioOutput& o, int idx, float w, float y);
     void PaintSoundAppRow(Canvas& c, const Theme& t, const AudioApp& a, int idx, float w, float y);
     void PaintCast(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintCastDisplayRow(Canvas& c, const Theme& t, const WirelessDisplay& d, int idx, float w, float y);
     void PaintCastModes(Canvas& c, const Theme& t, float w, float y);
+    // control_center_lists.cpp: a page's list of n rows from y in at most `visible` of them, scrolled
+    // within; `active` (or -1) is brought into view as the page opens. Returns the list's bottom.
+    float PaintList(Canvas& c, const Theme& t, List list, float y, int n, float rowH, int visible, int active, const std::function<void(int, float)>& row);
+    bool ScrollListAt(POINT screen, int delta);
+    void ResetLists(Page page);
+    static Page PageOf(List list);
+    void RehoverAfterScroll();
     void Link(Canvas& c, const Theme& t, const std::wstring& id, const std::wstring& label, float left, float right, float y, int align);
     void PaintSlider(Canvas& c, const Theme& t, D2D1_RECT_F card, const std::wstring& id, const std::wstring& title, const std::wstring& glyph, int value,
                      bool dim, const std::wstring& right, D2D1_RECT_F& track, bool enabled = true);
@@ -322,6 +334,10 @@ private:
     ULONGLONG lastClosed_ = 0;
     bool private_ = false;
     std::map<std::wstring, motion::Follow> hoverAnim_;
+    std::array<ListScroll, size_t(List::Count)> lists_;
+    std::array<D2D1_RECT_F, size_t(List::Count)> listRooms_{}; // DIP, the page's: where each list showed
+    std::array<bool, size_t(List::Count)> listReveal_{};       // bring the active row into view (a page opened)
+    bool listMoved_ = false;                                   // a list glided this frame: what is hovered changes
     float winH_ = 0;
     int brightPending_ = -1; // a brightness the worker has yet to set
     bool brightBusy_ = false;

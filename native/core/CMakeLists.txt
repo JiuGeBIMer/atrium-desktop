@@ -118,6 +118,7 @@ add_library(atrium_core_lib STATIC
     ui/tray_panel_popup.cpp
     ui/calendar_panel.cpp
     ui/control_center.cpp
+    ui/control_center_lists.cpp
     ui/control_center_paint.cpp
     ui/control_modules.cpp
     ui/desktop_widgets.cpp
