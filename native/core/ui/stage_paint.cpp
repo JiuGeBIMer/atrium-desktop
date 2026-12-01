@@ -309,11 +309,14 @@ void StageManager::Paint(Canvas& c)
     const bool moving = Animate(c.now);
     for (Entry& e : leaving_)
         PaintEntry(c, e, -1, false);
-    // More sets than the strip holds (the wheel pages through them, round): the last card blurs more and
+    // More sets than the strip holds (the wheel pages through them): the last card blurs more and
     // more down to nothing, the first the same way up, so the strip reads as one that goes on (#112).
+    // Not round, an end it is at has nothing past it, so its card stays clear.
     const bool more = scrollCount_ > entries_.size() && entries_.size() > 1;
+    const bool wrap = scroll_.Wrap(), above = more && (wrap || scroll_.Offset() > 0),
+               below = more && (wrap || scroll_.Offset() + entries_.size() < scrollCount_);
     for (size_t i = 0; i < entries_.size(); ++i)
-        PaintEntry(c, entries_[i], int(i), true, !more ? 0 : i + 1 == entries_.size() ? 1 : i == 0 ? -1 : 0);
+        PaintEntry(c, entries_[i], int(i), true, below && i + 1 == entries_.size() ? 1 : above && i == 0 ? -1 : 0);
     UpdateRegion(moving);
     if (moving)
         c.Continue();
