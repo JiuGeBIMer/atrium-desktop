@@ -395,9 +395,10 @@ void PaintBluetooth(Canvas& c, WidgetSize size, const WidgetWorld& w, const Pal&
     }
 }
 
-// A note: its title, then the text; while editing, the caret, and the text
-// scrolled up when the caret goes below the card.
-void PaintNotes(Canvas& c, const WidgetContent& n, const Pal& p, float fw, float fh, std::vector<WidgetHit>& hits)
+// A note: its title, then the text; while editing, the caret and the selection, and the text
+// scrolled up when the caret goes below the card. A pointer's press or drag (n.place) becomes the
+// caret here, where the text's layout is.
+void PaintNotes(Canvas& c, WidgetContent& n, const Pal& p, float fw, float fh, std::vector<WidgetHit>& hits)
 {
     c.Text(Tr(L"Notes"), D2D1::RectF(kPad + 2, kPad - 2, fw - kPad, kPad + 18), 13.5f, p.orange, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     const D2D1_RECT_F box = D2D1::RectF(kPad + 2, kPad + 24, fw - kPad - 2, fh - kPad);
@@ -413,7 +414,21 @@ void PaintNotes(Canvas& c, const WidgetContent& n, const Pal& p, float fw, float
     }
     D2D1_RECT_F caret = c.Caret(n.text, box, size, DWRITE_FONT_WEIGHT_NORMAL, n.caret);
     float scroll = std::max(0.f, caret.bottom - box.bottom);
+    if (n.place) {
+        const size_t at = c.TextPosition(n.text, box, size, DWRITE_FONT_WEIGHT_NORMAL, D2D1::Point2F(n.place->x, n.place->y + scroll));
+        if (!n.placeExtends)
+            n.anchor = at;
+        else if (n.anchor == kNoSelection)
+            n.anchor = n.caret;
+        n.caret = at;
+        n.place.reset();
+        caret = c.Caret(n.text, box, size, DWRITE_FONT_WEIGHT_NORMAL, n.caret);
+        scroll = std::max(0.f, caret.bottom - box.bottom);
+    }
     c.Clip(box);
+    if (n.anchor != kNoSelection && n.anchor != n.caret)
+        for (D2D1_RECT_F r : c.TextRange(n.text, box, size, DWRITE_FONT_WEIGHT_NORMAL, std::min(n.anchor, n.caret), std::max(n.anchor, n.caret)))
+            c.Fill(D2D1::RectF(r.left, r.top - scroll, r.right, r.bottom - scroll), 2.f, WidgetAlpha(p.orange, 0.28f));
     c.Text(n.text, D2D1::RectF(box.left, box.top - scroll, box.right, box.bottom + scroll + 64.f), size, p.text, DWRITE_FONT_WEIGHT_NORMAL, 0, true);
     caret.top -= scroll;
     caret.bottom -= scroll;
@@ -550,7 +565,7 @@ bool WidgetSupports(WidgetKind kind, WidgetSize size)
     }
 }
 
-void PaintWidget(Canvas& c, WidgetKind kind, WidgetSize size, WidgetMaterial material, const WidgetContent& content, const WidgetWorld& world,
+void PaintWidget(Canvas& c, WidgetKind kind, WidgetSize size, WidgetMaterial material, WidgetContent& content, const WidgetWorld& world,
                  std::vector<WidgetHit>& hits)
 {
     const float fw = WidgetWidth(size), fh = WidgetHeight(size);

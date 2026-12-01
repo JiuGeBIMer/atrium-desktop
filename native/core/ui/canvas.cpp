@@ -416,6 +416,38 @@ D2D1_RECT_F Canvas::Caret(const std::wstring& s, D2D1_RECT_F r, float size, DWRI
     return D2D1::RectF(r.left + x / scale, r.top + y / scale, r.left + x / scale + 1.5f, r.top + (y + m.height) / scale);
 }
 
+size_t Canvas::TextPosition(const std::wstring& s, D2D1_RECT_F r, float size, DWRITE_FONT_WEIGHT w, D2D1_POINT_2F p)
+{
+    IDWriteTextFormat* f = Format(size * scale, GlassWeight(size, w), false, 0, true);
+    winrt::com_ptr<IDWriteTextLayout> layout;
+    if (!f || FAILED(UiTextLayout(s_.dwrite_.get(), s + L"\u200B", f, (r.right - r.left) * scale, 1e6f, layout.put())))
+        return s.size();
+    BOOL trailing = FALSE, inside = FALSE;
+    DWRITE_HIT_TEST_METRICS m{};
+    if (FAILED(layout->HitTestPoint((p.x - r.left) * scale, (p.y - r.top) * scale, &trailing, &inside, &m)))
+        return s.size();
+    return std::min<size_t>(size_t(m.textPosition) + (trailing ? m.length : 0), s.size());
+}
+
+std::vector<D2D1_RECT_F> Canvas::TextRange(const std::wstring& s, D2D1_RECT_F r, float size, DWRITE_FONT_WEIGHT w, size_t from, size_t to)
+{
+    std::vector<D2D1_RECT_F> boxes;
+    to = std::min(to, s.size());
+    IDWriteTextFormat* f = Format(size * scale, GlassWeight(size, w), false, 0, true);
+    winrt::com_ptr<IDWriteTextLayout> layout;
+    if (from >= to || !f || FAILED(UiTextLayout(s_.dwrite_.get(), s + L"\u200B", f, (r.right - r.left) * scale, 1e6f, layout.put())))
+        return boxes;
+    UINT32 count = 0;
+    layout->HitTestTextRange(UINT32(from), UINT32(to - from), 0, 0, nullptr, 0, &count);
+    std::vector<DWRITE_HIT_TEST_METRICS> m(count);
+    if (!count || FAILED(layout->HitTestTextRange(UINT32(from), UINT32(to - from), 0, 0, m.data(), count, &count)))
+        return boxes;
+    for (const DWRITE_HIT_TEST_METRICS& h : m) // a line break selected shows as a little box at the line's end
+        boxes.push_back(D2D1::RectF(r.left + h.left / scale, r.top + h.top / scale, r.left + (h.left + std::max(h.width, 4.f * scale)) / scale,
+                                    r.top + (h.top + h.height) / scale));
+    return boxes;
+}
+
 void Canvas::ImageCircle(const std::wstring& key, const IconImage& image, D2D1_RECT_F r)
 {
     winrt::com_ptr<ID2D1Factory> f;
