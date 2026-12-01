@@ -126,18 +126,11 @@ void ApplyDesktopAndSystemSettings(const Settings& s)
         g_app.winKeyStart = keyStart;
         g_app.winNumbers = keyNumbers;
     }
-    ApplyTrayHostSetting(g_app.tray.get(), s.trayHost);
+    ApplyShellSettings(s);
     if (s.remoteVisible != RemoteVisible()) {
         SetRemoteVisible(s.remoteVisible);
         RefreshCaptureExclusion();
         Log(L"core: remote-control mode %s", s.remoteVisible ? L"on: Atrium shows in every capture, the glass shows the wallpaper" : L"off");
-    }
-    if (g_app.chrome) {
-        g_app.chrome->SetTaskbarClear(s.hideTaskbarKeepWindow);
-        g_app.chrome->SetTaskbarHidden(s.bar && s.hideTaskbar);
-        g_app.chrome->SetBannersHidden(s.bar && s.hideBanners);
-        if ((s.bar && (s.hideTaskbar || s.hideBanners)) || s.trayHost)
-            EnsureGuard(g_app.guard);
     }
 }
 
@@ -160,6 +153,18 @@ Messenger ItemMessenger(const TaskItem& t, const PinnedApp& pin, std::wstring& e
 }
 
 } // namespace
+
+void ApplyShellSettings(const Settings& s)
+{
+    ApplyTrayHostSetting(g_app.tray.get(), s.trayHost && g_app.shellReady);
+    if (g_app.chrome) {
+        g_app.chrome->SetTaskbarClear(s.hideTaskbarKeepWindow);
+        g_app.chrome->SetTaskbarHidden(s.bar && s.hideTaskbar && g_app.shellReady);
+        g_app.chrome->SetBannersHidden(s.bar && s.hideBanners);
+        if ((s.bar && (s.hideTaskbar || s.hideBanners)) || s.trayHost)
+            EnsureGuard(g_app.guard);
+    }
+}
 
 // Applies settings to the bar and the task model.
 void ApplySettings(const Settings& s)

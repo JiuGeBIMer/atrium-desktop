@@ -371,6 +371,13 @@ bool HandleHostTimer(HWND h, WPARAM w)
             SetTimer(h, kMessengerTimer, 500, nullptr);
         return true;
     }
+    if (w == kShellReadyTimer) {
+        if (ShellTaskbarAgeMs() >= kShellSettledMs)
+            ShellIsReady(L"its taskbar has been up a while");
+        else if (GetTickCount64() - g_app.shellWaitAt >= kShellWaitMs)
+            ShellIsReady(L"no answer within a minute");
+        return true;
+    }
     if (w == kDisplaySettleTimer) {
         KillTimer(h, kDisplaySettleTimer);
         if (g_app.displaysReady) {
@@ -464,8 +471,30 @@ void MessengerFlashed(const std::wstring& program, DWORD pid, const std::wstring
         SetTimer(g_app.host, kMessengerTimer, UINT(MessengerAlerts::kWaitMs + 100), nullptr);
 }
 
+void WaitForShell()
+{
+    if (ShellTaskbarAgeMs() >= kShellSettledMs) {
+        g_app.shellReady = true;
+        return;
+    }
+    g_app.shellWaitAt = GetTickCount64();
+    Log(L"core: Explorer is still starting; the tray host and the taskbar's hiding wait for it");
+    SetTimer(g_app.host, kShellReadyTimer, 500, nullptr);
+}
+
+void ShellIsReady(const wchar_t* why)
+{
+    if (g_app.shellReady)
+        return;
+    g_app.shellReady = true;
+    KillTimer(g_app.host, kShellReadyTimer);
+    Log(L"core: Explorer ready (%s) after %llu ms; tray host and taskbar take over", why, GetTickCount64() - g_app.shellWaitAt);
+    ApplyShellSettings(g_app.displaySettings);
+}
+
 void HandleTaskbarCreated()
 {
+    ShellIsReady(L"its taskbar is up");
     g_app.trayAdded = false;
     AddTrayIcon();
     if (g_app.tray)

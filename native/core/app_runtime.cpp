@@ -536,6 +536,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     g_app.ime = std::make_unique<ImeBubble>(instance);
     ConfigureBar(*g_app.bar);
     g_app.displaysReady = true;
+    WaitForShell();
     ApplySettings(settings);
     g_app.bar->SetItems(BarItems());
     g_app.updates = std::make_unique<UpdateChecker>(g_app.host, WM_UPDATE_READY, settings.autoUpdate);

@@ -56,6 +56,8 @@ inline constexpr UINT_PTR kTrayFocusTimer = 0x53;     // after a forwarded tray 
 inline constexpr UINT_PTR kReadyTimer = 0x54;         // only during an update startup handshake
 inline constexpr UINT_PTR kDisplaySettleTimer = 0x56; // once more after a display change, the topology settled
 inline constexpr UINT_PTR kMessengerTimer = 0x57;     // a chat app's flash: did a card with its text follow?
+inline constexpr UINT_PTR kShellReadyTimer = 0x58;    // signing in: is Explorer's taskbar up yet (WaitForShell)
+inline constexpr ULONGLONG kShellSettledMs = 15000, kShellWaitMs = 60000; // Explorer's taskbar up that long: settled; at most
 inline constexpr UINT kStatusMs = 3000;
 inline constexpr UINT kTrayId = 1;
 
@@ -81,6 +83,9 @@ struct AppState {
     SystemStatus lastStatus;
     bool capturable = false;
     bool displaysReady = false;
+    // Explorer's taskbar is up: only then the tray host and the hidden taskbar take over (WaitForShell).
+    bool shellReady = false;
+    ULONGLONG shellWaitAt = 0;
     ULONGLONG switchedBarAt = 0; // switching displays must not suppress the first popup click
     std::unique_ptr<SystemStatusReader> status;
     std::unique_ptr<SettingsServer> server;
@@ -175,6 +180,13 @@ void ShowOverflow(const std::vector<std::wstring>& keys, RECT anchor);
 void Reorder(const std::wstring& key, int to);
 
 void ApplySettings(const Settings& s);
+// The tray host and the system taskbar's chrome, which wait for Explorer (g_app.shellReady).
+void ApplyShellSettings(const Settings& s);
+// Signing in, a logon task starts Atrium before Explorer: taking the tray and hiding the taskbar
+// then would race Explorer starting. They wait for its TaskbarCreated (ShellIsReady), for its
+// taskbar up a while, or at most a minute.
+void WaitForShell();
+void ShellIsReady(const wchar_t* why);
 bool BarPopupOpen();
 void CloseBarPopups();
 void ConfigureBar(Bar& bar);
