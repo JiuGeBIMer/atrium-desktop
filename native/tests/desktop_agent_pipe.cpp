@@ -221,6 +221,7 @@ void TestSyncErrorMoreDataAndBounds()
                 break;
             }
         }
+        DrainPipeClientOverlapped(srv, ov, quit.get(), 2000);
     });
     Check(WaitForSingleObject(readyEvt.get(), 3000) == WAIT_OBJECT_0, "MoreData pipe server created");
     {
