@@ -262,7 +262,9 @@ std::vector<Notice> DiffWeChatRows(const std::vector<std::pair<std::wstring, WeC
         const bool countRose = seenBefore ? r.unread > oldUnread : (r.unread > 0 && i < 3);
         const bool summaryChanged = seenBefore && !r.summary.empty() && r.summary != old->second.summary;
         const bool saturatedRose = summaryChanged && r.unread >= 99 && oldUnread >= 99;
-        // An open chat in an unfocused WeChat window keeps unread == 0 while its preview updates.
+        // An open chat in an unfocused WeChat window keeps unread == 0 while its preview updates. Only
+        // as WeChat flashes for it (allowOpenSummary): a message of one's own, sent from the phone,
+        // changes the preview the same way, without a flash (#293).
         const bool openSummaryRose = allowOpenSummary && summaryChanged && oldUnread == 0 && r.unread == 0;
         const bool rose = baseline && !suppressed && (countRose || saturatedRose || openSummaryRose);
         // Not gated on baseline: WeChat in front clears it, and reading happens there (#79).
@@ -592,6 +594,10 @@ WeChatThrottleOutput EvaluateWeChatThrottle(const WeChatThrottleInput& in)
 
 namespace {
 
+// How recent WeChat's flash must be for an open chat's new preview to count as a message (#293): the
+// flash comes first, the list shows the message within a read or two.
+constexpr ULONGLONG kOpenSummaryFlashMs = 6000;
+
 struct WeChatInstance {
     std::wstring exe;
     HWND lastMainHwnd = nullptr;
@@ -610,7 +616,8 @@ struct WeChatInstance {
 };
 
 void PollWeChatInstance(IUIAutomation* uia, IUIAutomationCondition* cells, IUIAutomationCacheRequest* cache, DWORD pid, WeChatInstance& inst,
-                        bool blockOfficial, bool postCards, HWND notify, UINT msg, ULONGLONG tick, bool flashWake, bool& requeueWake, DWORD& nextWaitMs)
+                        bool blockOfficial, bool postCards, HWND notify, UINT msg, ULONGLONG tick, bool flashWake, bool recentFlash, bool& requeueWake,
+                        DWORD& nextWaitMs)
 {
     const WeChatBusyState busy = detail::QueryWeChatBusyStateForPid(pid);
     const bool breakCooldown = ShouldBreakWeChatCooldown(inst.prevBusy, busy);
@@ -658,7 +665,8 @@ void PollWeChatInstance(IUIAutomation* uia, IUIAutomationCondition* cells, IUIAu
         // In ForegroundShown suppress all alerts; on first ForegroundShown -> None read, sync open-chat
         // summary silently while still delivering real unread 0 -> 1 messages arriving right after switching away.
         const bool syncOnly = busy == WeChatBusyState::ForegroundShown;
-        UpdateUnread(rows, inst.baseline && !syncOnly, !inst.pendingForegroundSync, blockOfficial, postCards, pid, inst.exe, notify, msg, inst.states);
+        UpdateUnread(rows, inst.baseline && !syncOnly, !inst.pendingForegroundSync && recentFlash, blockOfficial, postCards, pid, inst.exe, notify, msg,
+                     inst.states);
         inst.unread = SumWeChatUnread(rows, blockOfficial);
         inst.baseline = true;
         if (busy != WeChatBusyState::ForegroundShown)
@@ -726,6 +734,8 @@ DWORD WeChatSource::StepInstances(IUIAutomation* uia, IUIAutomationCondition* ce
     loop.wasRunning = true;
     std::erase_if(loop.instances, [&](const auto& kv) { return std::ranges::none_of(loop.procs, [&](const auto& p) { return p.first == kv.first; }); });
     const bool flashWake = wakePending_.exchange(false);
+    const ULONGLONG lastFlash = lastFlash_.load();
+    const bool recentFlash = lastFlash && tick - lastFlash < kOpenSummaryFlashMs;
     bool requeueWake = false;
     int totalUnread = 0;
     int maxState = 0;
@@ -735,7 +745,7 @@ DWORD WeChatSource::StepInstances(IUIAutomation* uia, IUIAutomationCondition* ce
     for (const auto& [pid, program] : loop.procs) {
         WeChatInstance& inst = loop.instances[pid];
         inst.exe = program;
-        PollWeChatInstance(uia, cells, cache, pid, inst, blockOfficial_, postCards_, notify_, msg_, tick, flashWake, requeueWake, minThrottleWait);
+        PollWeChatInstance(uia, cells, cache, pid, inst, blockOfficial_, postCards_, notify_, msg_, tick, flashWake, recentFlash, requeueWake, minThrottleWait);
         maxState = std::max(maxState, inst.state);
         if (inst.followUpTick)
             soonestFollowUp = soonestFollowUp ? std::min(soonestFollowUp, inst.followUpTick) : inst.followUpTick;

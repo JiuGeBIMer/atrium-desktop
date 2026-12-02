@@ -100,6 +100,7 @@ public:
     // WeChat flashed for a message: read its chat list now.
     void Wake()
     {
+        lastFlash_ = GetTickCount64();
         wakePending_ = true;
         SetEvent(wake_);
     }
@@ -136,6 +137,7 @@ private:
     std::atomic<bool> postCards_{true};
     std::atomic<int> unread_{0};
     std::atomic<bool> wakePending_{false};
+    std::atomic<ULONGLONG> lastFlash_{0}; // GetTickCount64 of WeChat's last flash (Wake)
     mutable std::mutex readingMu_;
     std::set<DWORD> readingPids_;
     std::mutex openMu_;
