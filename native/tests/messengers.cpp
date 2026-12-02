@@ -330,6 +330,10 @@ void CheckWpnWatcherHelpers()
     Require(WpnNoOpBackoffMs(0) == kWpnSelfEchoMs && WpnNoOpBackoffMs(1) == 5000 && WpnNoOpBackoffMs(2) == 15000 && WpnNoOpBackoffMs(3) == 45000 &&
                 WpnNoOpBackoffMs(4) == 120000 && WpnNoOpBackoffMs(8) == 120000,
             "#246: WpnNoOpBackoffMs grows and caps exponential suppression");
+    Require(WpnFailureBackoffMs(0) == 0 && WpnFailureBackoffMs(1) == 1000 && WpnFailureBackoffMs(2) == 2000 && WpnFailureBackoffMs(7) == 60000 &&
+                WpnFailureBackoffMs(50) == 60000,
+            "#295: a failed read waits a second, doubling up to a minute");
+    Require(ShouldLogWpnFailure(1) && ShouldLogWpnFailure(3) && !ShouldLogWpnFailure(4) && ShouldLogWpnFailure(100), "#295: failures logged sparingly");
 
     int streak = 0;
     Require(NextWpnSuppressUntil(1000, 0, true, false, streak) == 6000 && streak == 1, "#246: first no-op dir trigger backs off 5s");
