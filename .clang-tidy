@@ -50,7 +50,7 @@ CheckOptions:
   readability-function-cognitive-complexity.Threshold: 40
   modernize-use-auto.MinTypeNameLength: 8
   readability-function-cognitive-complexity.IgnoreMacros: true
-  readability-function-size.LineThreshold: 120
+  readability-function-size.StatementThreshold: 180
   cppcoreguidelines-special-member-functions.AllowMissingMoveFunctionsWhenCopyIsDeleted: true
   readability-identifier-naming.NamespaceCase: lower_case
   readability-identifier-naming.ClassCase: CamelCase

@@ -402,10 +402,17 @@ function Invoke-TidyCheck(
                 Fail "$(Rel $Matches[1]):$($Matches[2])" $Matches[4] "$($Matches[3]) (in $tag)"
             }
         }
-        $current = $null
+        $pendingSize = $null
+        $flushPendingSize = {
+            if ($pendingSize) {
+                Fail $pendingSize.Where 'readability-function-size' $pendingSize.Text
+                $pendingSize = $null
+            }
+        }
         foreach ($line in $r.Stdout) {
             if ($line -match '^(.+?):(\d+):(\d+): (?:warning|error): (.*) \[([\w.,-]+)\]$') {
-                $file, $row, $col, $text, $check = $Matches[1..5]; $rel = Rel $file; $current = $null
+                $file, $row, $col, $text, $check = $Matches[1..5]; $rel = Rel $file
+                . $flushPendingSize
                 if ($check -like 'clang-diagnostic-*' -and $line -match ': error: ') { continue }
                 if (-not $rel.StartsWith('native/core/') -and -not $rel.StartsWith('native/tests/')) { continue }
                 $where = "${rel}:$row"
@@ -420,11 +427,13 @@ function Invoke-TidyCheck(
                     [void](Set-UniqueCount $Counts "$($rel.Substring(7))|complexity|$sym" ([int]$Matches[1]))
                 } elseif ($check -eq 'readability-function-size' -and $text -match "function '(.+)' exceeds") {
                     $sym = Get-TidySymbolKey $file ([int]$row) $Matches[1] ($Matches[1] -eq 'operator()')
-                    $current = Set-UniqueCount $Counts "$($rel.Substring(7))|function-lines|$sym" 0
+                    $pendingSize = @{ Key = "$($rel.Substring(7))|function-statements|$sym"; Where = $where; Text = $text }
                 } else { Fail $where $check $text }
-            } elseif ($current -and $line -match 'note: (\d+) lines including') {
-                $Counts[$current] = [int]$Matches[1]; $current = $null
+            } elseif ($pendingSize -and $line -match 'note: (\d+) statements\b') {
+                [void](Set-UniqueCount $Counts $pendingSize.Key ([int]$Matches[1]))
+                $pendingSize = $null
             }
         }
+        . $flushPendingSize
     }
 }

@@ -276,6 +276,172 @@ try {
         "    return first + second + seed;`n}`n} // namespace`nint wmain() { return MidVal() + Dup(1) + Dup(1.0) + Host(2); }")
     $tidyPats = @('complexity Dup\(int\)', 'complexity Dup\(double\)', 'complexity Host::\(lambda#1\)', 'complexity Host::\(lambda#2\)')
     Invoke-LintCase $r @('-Tidy') 1 $tidyPats
+
+    # Heavy comments inside a function with few statements pass under StatementThreshold; >180 statements fail.
+    $heavyComments = (@('    // leading explanation about edge behavior') * 150) -join "`n"
+    Write-RepoFile $r 'native/core/unit.cpp' ("#include `"mid.h`"`nnamespace {`nint Commented()`n{`n" +
+        "$heavyComments`n    int v = MidVal();`n    return v + 1;`n}`n} // namespace`nint wmain() { return Commented(); }")
+    Invoke-LintCase $r @('-Tidy') 0 @('lint: clean')
+
+    $manyStmts = (@('    v += 1;') * 185) -join "`n"
+    Write-RepoFile $r 'native/core/unit.cpp' ("#include `"mid.h`"`nnamespace {`nint HugeStmts()`n{`n" +
+        "    int v = MidVal();`n$manyStmts`n    return v;`n}`n} // namespace`nint wmain() { return HugeStmts(); }")
+    Invoke-LintCase $r @('-Tidy') 1 @('function-statements HugeStmts\(\): 18\d > 180; split it')
+
+    # 9. SLOC file-lines, multi-language comment/literal scanners, warning scoping & narration removal
+    $r = New-FixtureRepo 'sloc-comments'
+    $cppLines = [System.Collections.Generic.List[string]]::new()
+    for ($k = 1; $k -le 200; $k++) {
+        $cppLines.Add("// Check whether the monitor is active because focus shifts #$k")
+        if ($k % 2 -eq 0) { $cppLines.Add('') }
+    }
+    $cppLines.Add("/* multi-line`n   block comment`n   ignored */")
+    $cppLines.Add('/* a */ /* b */')
+    $cppLines.Add("const int kDigitSep = 1'000'000;")
+    $cppLines.Add("const char* kRaw = R`"(first raw line`n// not a comment`n)`";")
+    for ($k = 1; $k -le 990; $k++) { $cppLines.Add("int kCpp$k = $k;") }
+    Write-RepoFile $r 'native/core/sloc.cpp' ($cppLines -join "`n")
+
+    $csLines = [System.Collections.Generic.List[string]]::new()
+    for ($k = 1; $k -le 120; $k++) { $csLines.Add("/// <summary>Doc comment #$k</summary>"); if ($k % 3 -eq 0) { $csLines.Add('') } }
+    $csLines.Add("namespace S;`ninternal static class SlocCs`n{`n    private const string Url = `"https://example.com/a//b`";")
+    $csLines.Add("    private const string Verb = @`"v1`n/* not comment */`nv2`";")
+    $csLines.Add("    private const string VerbQuotes = @`"`"`"`" + @`"`"`"foo`" + `"x`"; // normal comment")
+    for ($k = 1; $k -le 15; $k++) { $csLines.Add("    // comment after verbatim quotes #$k") }
+    $csLines.Add("    private const string Raw = `"`"`"`n// still code`n`"`"`";")
+    for ($k = 1; $k -le 980; $k++) { $csLines.Add("    internal const int K$k = $k;") }
+    $csLines.Add('}')
+    Write-RepoFile $r 'settings/Atrium.Settings/SlocCs.cs' ($csLines -join "`n")
+
+    $psLines = [System.Collections.Generic.List[string]]::new()
+    $psLines.Add("<# block comment`n   # still comment`n#>")
+    for ($k = 1; $k -le 120; $k++) { $psLines.Add("# Check whether the script should continue #$k"); if ($k % 3 -eq 0) { $psLines.Add('') } }
+    $psLines.Add('$s1 = ''# don''''t open comment''')
+    $psLines.Add('$s2 = @''')
+    $psLines.Add('# here-string line')
+    $psLines.Add('''@')
+    for ($k = 1; $k -le 980; $k++) { $psLines.Add("`$v$k = $k # don't break on apostrophe") }
+    Write-RepoFile $r 'tools/sloc.ps1' ($psLines -join "`n") $true
+
+    $xamlLines = [System.Collections.Generic.List[string]]::new()
+    $xamlLines.Add('<Page>')
+    $xamlLines.Add('    <!-- a --> <!-- b -->')
+    $xamlLines.Add("    <!--`n        block xaml`n    -->")
+    for ($k = 1; $k -le 1180; $k++) { $xamlLines.Add("    <TextBlock Text=`"T$k`" />") }
+    $xamlLines.Add('</Page>')
+    Write-RepoFile $r 'settings/Atrium.Settings/Sloc.xaml' ($xamlLines -join "`n")
+    Invoke-LintCase $r @() 0 @('^lint: clean$')
+
+    # Tiered warn vs fail & test files warn-only
+    $r = New-FixtureRepo 'sloc-tiers'
+    $prodWarn = @(1..1005 | ForEach-Object { "int kW$_ = $_;" }) -join "`n"
+    Write-RepoFile $r 'native/core/warn.cpp' $prodWarn
+    Invoke-LintCase $r @() 0 @('native/core/warn\.cpp: warning: file-lines: 1005 code lines', 'lint: clean \(1 warning\(s\)\)')
+
+    $xamlWarn = "<Page>`n" + (@(1..1205 | ForEach-Object { "    <TextBlock Text=`"W$_`" />" }) -join "`n") + "`n</Page>"
+    Write-RepoFile $r 'settings/Atrium.Settings/Warn.xaml' $xamlWarn
+    Invoke-LintCase $r @() 0 @('settings/Atrium\.Settings/Warn\.xaml: warning: file-lines: 1207 code lines', 'lint: clean \(2 warning\(s\)\)')
+
+    $testCppWarn = @(1..2005 | ForEach-Object { "int kT$_ = $_;" }) -join "`n"
+    $testCsWarn = "namespace T;`ninternal static class Tests`n{`n" + (@(1..2002 | ForEach-Object { "    internal const int K$_ = $_;" }) -join "`n") + "`n}"
+    $testPsWarn = @(1..2005 | ForEach-Object { "`$t$_ = $_" }) -join "`n"
+    Write-RepoFile $r 'native/tests/big_test.cpp' $testCppWarn
+    Write-RepoFile $r 'tests/big_test.cs' $testCsWarn
+    Write-RepoFile $r 'tools/tests/big.tests.ps1' $testPsWarn $true
+    $warnPats = @('native/tests/big_test\.cpp: warning: file-lines:', 'tests/big_test\.cs: warning: file-lines:',
+        'tools/tests/big\.tests\.ps1: warning: file-lines:', 'lint: clean \(5 warning\(s\)\)')
+    Invoke-LintCase $r @() 0 $warnPats
+
+    # -Base hides untouched warning behind summary note; -Paths filters warnings
+    Invoke-Git $r @('add', '-A'); Invoke-Git $r @('commit', '-q', '-m', 'warnings')
+    Write-RepoFile $r 'native/core/small.cpp' 'int kSmall = 1;'
+    Invoke-LintCase $r @('-Base', 'HEAD') 0 @('5 warning\(s\) in untouched files', '(?m)^lint: clean$')
+    Invoke-LintCase $r @('-Paths', 'native/core/warn.cpp') 0 @('native/core/warn\.cpp: warning: file-lines:', 'lint: clean \(1 warning\(s\)\)')
+
+    $prodFail = @(1..1505 | ForEach-Object { "int kF$_ = $_;" }) -join "`n"
+    Write-RepoFile $r 'native/core/fail.cpp' $prodFail
+    Invoke-LintCase $r @() 1 @('native/core/fail\.cpp: file-lines: 1505 > 1500; split it by responsibility')
+    Remove-Item -LiteralPath (Join-Path $r 'native/core/fail.cpp') -Force
+
+    $xamlFail = "<Page>`n" + (@(1..1805 | ForEach-Object { "    <TextBlock Text=`"F$_`" />" }) -join "`n") + "`n</Page>"
+    Write-RepoFile $r 'settings/Atrium.Settings/Fail.xaml' $xamlFail
+    Invoke-LintCase $r @() 1 @('settings/Atrium\.Settings/Fail\.xaml: file-lines: 1807 > 1800; split it by responsibility')
+
+    # Match-BaselineMoves $isShrank uses SLOC: adding comments while removing code counts as shrank
+    $r = New-FixtureRepo 'sloc-move-shrink'
+    $oldCode = @(1..20 | ForEach-Object { "int kOld$_ = $_;" }) -join "`n"
+    Write-RepoFile $r 'native/core/a.cpp' $oldCode
+    Write-RepoFile $r 'tools/lint-baseline.json' '{"core/a.cpp|complexity|MovedFn()":45}'
+    Invoke-Git $r @('add', '-A'); Invoke-Git $r @('commit', '-q', '-m', 'base')
+    $newCodeWithComments = ((@(1..30 | ForEach-Object { "// doc comment $_" })) + (@(1..10 | ForEach-Object { "int kNew$_ = $_;" }))) -join "`n"
+    Write-RepoFile $r 'native/core/a.cpp' $newCodeWithComments
+    Write-RepoFile $r 'tools/lint-baseline.json' '{"core/b.cpp|complexity|MovedFn()":42}'
+    Invoke-LintCase $r @('-Base', 'HEAD') 0 @('^lint: clean$')
+
+    # BaselineFile maps native/tests/ keys (`tests/...`) to `native/tests/...` for -Base, -Paths, and growth checks.
+    $r = New-FixtureRepo 'native-tests-baseline'
+    Write-RepoFile $r 'native/tests/t.cpp' 'void F() { Sleep(1); }'
+    Write-RepoFile $r 'tools/lint-baseline.json' '{"tests/t.cpp|sleep":1}'
+    Invoke-Git $r @('add', '-A'); Invoke-Git $r @('commit', '-q', '-m', 'base')
+    Write-RepoFile $r 'native/tests/other.cpp' 'int kOther = 1;'
+    Invoke-LintCase $r @('-Base', 'HEAD') 0 @('^lint: clean$')
+    Write-RepoFile $r 'native/tests/t.cpp' "void F()`n{`n    Sleep(1);`n    Sleep(1);`n}"
+    Invoke-LintCase $r @('-Base', 'HEAD', '-Paths', 'native/tests/**') 1 @('native/tests/t\.cpp: sleep: 2 > 1;')
+
+    # Codex-caught lexical traps: valid syntax must never put SLOC into multi-line comment state and hide >1500/>1800 files.
+    $r = New-FixtureRepo 'sloc-lexer-traps'
+    $cppCont = "const char* kCont = `"hello \`n/* not comment */`";`n" + (@(1..1502 | ForEach-Object { "int kC$_ = $_;" }) -join "`n")
+    Write-RepoFile $r 'native/core/fail_cont.cpp' $cppCont
+    Invoke-LintCase $r @() 1 @('native/core/fail_cont\.cpp: file-lines: 1504 > 1500')
+    Remove-Item -LiteralPath (Join-Path $r 'native/core/fail_cont.cpp') -Force
+
+    $csInterp = "namespace S;`ninternal static class FailInterp`n{`n" +
+        "    private static string Id(string x) => x;`n" +
+        "    private static string Run() => `$`"{Id(`"/*`")}`";`n" +
+        (@(1..1500 | ForEach-Object { "    internal const int K$_ = $_;" }) -join "`n") + "`n}"
+    Write-RepoFile $r 'settings/Atrium.Settings/FailInterp.cs' $csInterp
+    Invoke-LintCase $r @() 1 @('settings/Atrium\.Settings/FailInterp\.cs: file-lines: 1506 > 1500')
+    Remove-Item -LiteralPath (Join-Path $r 'settings/Atrium.Settings/FailInterp.cs') -Force
+
+    $xamlCdata = "<Page>`n    <x:String x:Key=`"marker`"><![CDATA[<!--]]></x:String>`n" +
+        (@(1..1803 | ForEach-Object { "    <TextBlock Text=`"C$_`" />" }) -join "`n") + "`n</Page>"
+    Write-RepoFile $r 'settings/Atrium.Settings/FailCdata.xaml' $xamlCdata
+    Invoke-LintCase $r @() 1 @('settings/Atrium\.Settings/FailCdata\.xaml: file-lines: 1806 > 1800')
+    Remove-Item -LiteralPath (Join-Path $r 'settings/Atrium.Settings/FailCdata.xaml') -Force
+
+    $psHash = "if (`$true) {}# <`#`n" + (@(1..1502 | ForEach-Object { "`$p$_ = $_" }) -join "`n")
+    Write-RepoFile $r 'tools/fail_comment.ps1' $psHash $true
+    Invoke-LintCase $r @() 1 @('tools/fail_comment\.ps1: file-lines: 1503 > 1500')
+    Remove-Item -LiteralPath (Join-Path $r 'tools/fail_comment.ps1') -Force
+
+    # Codex R2 lexical traps: even-backslash splice without closing */, C# interpolation format clause,
+    # PowerShell comments inside $(...), and XAML processing instruction containing <!--.
+    $cppEvenSplice = "const char* kEven = `"a\\`nn/*`";`n" + (@(1..1501 | ForEach-Object { "int kE$_ = $_;" }) -join "`n")
+    Write-RepoFile $r 'native/core/fail_even.cpp' $cppEvenSplice
+    Invoke-LintCase $r @() 1 @('native/core/fail_even\.cpp: file-lines: 1503 > 1500')
+    Remove-Item -LiteralPath (Join-Path $r 'native/core/fail_even.cpp') -Force
+
+    $cppLineCmtSplice = "// even trailing backslashes \\`n/*`n" + (@(1..1501 | ForEach-Object { "int kL$_ = $_;" }) -join "`n")
+    Write-RepoFile $r 'native/core/fail_cmt_splice.cpp' $cppLineCmtSplice
+    Invoke-LintCase $r @() 1 @('native/core/fail_cmt_splice\.cpp: file-lines: 1501 > 1500')
+    Remove-Item -LiteralPath (Join-Path $r 'native/core/fail_cmt_splice.cpp') -Force
+
+    $csFmt = "namespace S;`ninternal static class FailFmt`n{`n" +
+        "    private static string Run(System.DateTime d) => `$`"{d:MM/*dd}`";`n" +
+        (@(1..1500 | ForEach-Object { "    internal const int K$_ = $_;" }) -join "`n") + "`n}"
+    Write-RepoFile $r 'settings/Atrium.Settings/FailFmt.cs' $csFmt
+    Invoke-LintCase $r @() 1 @('settings/Atrium\.Settings/FailFmt\.cs: file-lines: 1505 > 1500')
+    Remove-Item -LiteralPath (Join-Path $r 'settings/Atrium.Settings/FailFmt.cs') -Force
+
+    $xamlPi = "<Page>`n    <?review marker=`"<!--`"?>`n" +
+        (@(1..1801 | ForEach-Object { "    <TextBlock Text=`"P$_`" />" }) -join "`n") + "`n</Page>"
+    Write-RepoFile $r 'settings/Atrium.Settings/FailPi.xaml' $xamlPi
+    Invoke-LintCase $r @() 1 @('settings/Atrium\.Settings/FailPi\.xaml: file-lines: 1804 > 1800')
+    Remove-Item -LiteralPath (Join-Path $r 'settings/Atrium.Settings/FailPi.xaml') -Force
+
+    $psNestedComments = "`$s = `"head `$(`$x`n" + (@(1..1501 | ForEach-Object { "# nested comment $_" }) -join "`n") + "`n)`""
+    Write-RepoFile $r 'tools/nested_comments.ps1' $psNestedComments $true
+    Invoke-LintCase $r @() 0 @('^lint: clean$')
     Write-Host "Lint regressions passed ($($script:caseCount) cases)."
 } finally {
     $resolved = [IO.Path]::GetFullPath($fixtureRoot)
