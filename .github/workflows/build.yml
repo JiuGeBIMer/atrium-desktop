@@ -3,7 +3,17 @@ name: build
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '!docs/SETTINGS-PROTOCOL.md'
+      - '*.md'
+      - '.github/ISSUE_TEMPLATE/**'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '!docs/SETTINGS-PROTOCOL.md'
+      - '*.md'
+      - '.github/ISSUE_TEMPLATE/**'
   schedule:
     - cron: '0 3 * * 1' # the whole tree, every unit, once a week
   workflow_dispatch:
@@ -14,10 +24,82 @@ permissions:
 
 concurrency:
   group: build-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.filter.outputs.full }}
+      native: ${{ steps.filter.outputs.native }}
+      settings: ${{ steps.filter.outputs.settings }}
+      locales: ${{ steps.filter.outputs.locales }}
+      tools: ${{ steps.filter.outputs.tools }}
+      packaging: ${{ steps.filter.outputs.packaging }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Detect changed paths
+        id: filter
+        env:
+          GH_EVENT: ${{ github.event_name }}
+          GH_BASE_REF: ${{ github.base_ref }}
+          GH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          set_all_true() {
+            for out in full native settings locales tools packaging; do
+              echo "${out}=true" >> "$GITHUB_OUTPUT"
+            done
+          }
+          match_any() {
+            local pattern="$1"
+            if [[ -n "$changed" ]] && grep -qE "$pattern" <<< "$changed"; then
+              echo "true"
+            else
+              echo "false"
+            fi
+          }
+
+          if [[ "$GH_EVENT" != "pull_request" && "$GH_EVENT" != "push" ]]; then
+            set_all_true
+            exit 0
+          fi
+
+          if [[ "$GH_EVENT" == "pull_request" ]]; then
+            base="origin/${GH_BASE_REF}"
+            if ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null ||
+               ! git merge-base "${base}" HEAD >/dev/null 2>&1; then
+              echo "Base ref ${base} unavailable; falling back to full CI."
+              set_all_true
+              exit 0
+            fi
+            changed="$(git -c core.quotepath=false diff --name-only "${base}...HEAD")"
+          else
+            if [[ -z "$GH_BEFORE" || "$GH_BEFORE" =~ ^0+$ ]] ||
+               ! git rev-parse --verify --quiet "${GH_BEFORE}^{commit}" >/dev/null ||
+               ! git merge-base --is-ancestor "$GH_BEFORE" HEAD >/dev/null 2>&1; then
+              echo "Previous commit ${GH_BEFORE:-<empty>} unavailable or not an ancestor; falling back to full CI."
+              set_all_true
+              exit 0
+            fi
+            changed="$(git -c core.quotepath=false diff --name-only "${GH_BEFORE}..HEAD")"
+          fi
+
+          {
+            echo "full=$(match_any '^(\.github/workflows/(build|release)\.yml|global\.json|Directory\.[^/]+|native/CMakeLists\.txt|native/CMakePresets\.json)$')"
+            echo "native=$(match_any '^native/')"
+            echo "settings=$(match_any '^(settings/|tests/|docs/SETTINGS-PROTOCOL\.md$)')"
+            echo "locales=$(match_any '^(locales/|tests/fixtures/locales/)')"
+            echo "tools=$(match_any '^(tools/|\.clang-tidy$|\.clang-format$)')"
+            echo "packaging=$(match_any '^(tools/build\.ps1$|tools/Uninstall\.ps1$|tools/verify-package\.ps1$|tools/[Uu]pdate|tools/tests/(update|uninstall|verify-package)\.tests\.ps1$|assets/|LICENSE$)')"
+          } >> "$GITHUB_OUTPUT"
+
   lint:
+    needs: changes
+    if: always() && needs.changes.result == 'success'
     # Visual Studio 2022 (MSVC 14.4x), as the developers': windows-latest moved to Visual Studio 18, whose
     # standard library refuses clang-tidy 19. A newer toolchain is an upgrade of its own (LLVM 20, the baseline).
     runs-on: windows-2022
@@ -97,11 +179,14 @@ jobs:
         run: ./tools/tests/lint.tests.ps1
 
   build-and-test:
+    needs: changes
+    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.native == 'true' || needs.changes.outputs.settings == 'true' || needs.changes.outputs.locales == 'true' || needs.changes.outputs.packaging == 'true'
     runs-on: windows-2022
     timeout-minutes: 45
     env:
       SCCACHE_GHA_ENABLED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      FULL_PACKAGE: ${{ github.event_name != 'pull_request' || needs.changes.outputs.packaging == 'true' || needs.changes.outputs.full == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
@@ -110,9 +195,38 @@ jobs:
           cache: true
           cache-dependency-path: '**/packages.lock.json'
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Cache GoogleTest v1.18.0
+        id: gtest-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.tool_cache }}/googletest-v1.18.0
+          key: googletest-v1.18.0-63b9c777
+      - name: Prepare GoogleTest archive
+        shell: pwsh
+        env:
+          GTEST_DIR: ${{ runner.tool_cache }}/googletest-v1.18.0
+          GTEST_CACHE_HIT: ${{ steps.gtest-cache.outputs.cache-hit }}
+        run: |
+          $zip = Join-Path $env:GTEST_DIR 'v1.18.0.zip'
+          if ($env:GTEST_CACHE_HIT -ne 'true' -or -not (Test-Path -LiteralPath $zip -PathType Leaf)) {
+            New-Item -ItemType Directory -Path $env:GTEST_DIR -Force | Out-Null
+            $tmp = "$zip.tmp"
+            Invoke-WebRequest -Uri 'https://github.com/google/googletest/archive/refs/tags/v1.18.0.zip' -OutFile $tmp
+            Move-Item -LiteralPath $tmp -Destination $zip -Force
+          }
+          "ATRIUM_GTEST_URL=$($zip.Replace('\', '/'))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Build native, settings, the tests and the portable package
+        if: env.FULL_PACKAGE == 'true'
         shell: pwsh
         run: ./tools/build.ps1 -Zip -Tests -Ninja
+      - name: Build native and tests (no package)
+        if: env.FULL_PACKAGE != 'true'
+        shell: pwsh
+        run: ./tools/build.ps1 -Tests -Ninja -NoPackage
+      - name: Build Settings
+        if: env.FULL_PACKAGE != 'true'
+        shell: pwsh
+        run: dotnet build settings/Atrium.Settings/Atrium.Settings.csproj -c Release
       - name: Run native tests
         shell: pwsh
         run: |
@@ -127,6 +241,7 @@ jobs:
           dotnet run --project tests/LocalizationChecks/LocalizationChecks.csproj -c Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Test updater and package scripts
+        if: env.FULL_PACKAGE == 'true'
         shell: pwsh
         run: |
           $zips = @(Get-ChildItem -LiteralPath dist -Filter 'Atrium-*-win-x64.zip')
@@ -138,6 +253,7 @@ jobs:
           ./tools/tests/verify-package.tests.ps1 -CandidateZipPath $zips[0].FullName -RequireRealPackage
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify packaged portable zip
+        if: env.FULL_PACKAGE == 'true'
         shell: pwsh
         run: ./tools/verify-package.ps1 -SmokeStart
       - name: Show sccache statistics
@@ -155,18 +271,22 @@ jobs:
           name: release-ctest-junit
           path: test-results/release-ctest.xml
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - if: env.FULL_PACKAGE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Atrium-win-x64
           path: dist/*.zip
           if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - if: env.FULL_PACKAGE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Atrium-symbols-win-x64
           path: native/build/win-x64/Atrium.pdb
           if-no-files-found: error
 
   asan:
+    needs: changes
+    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.native == 'true'
     runs-on: windows-2022
     timeout-minutes: 20
     env:
@@ -175,6 +295,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Cache GoogleTest v1.18.0
+        id: gtest-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.tool_cache }}/googletest-v1.18.0
+          key: googletest-v1.18.0-63b9c777
+      - name: Prepare GoogleTest archive
+        shell: pwsh
+        env:
+          GTEST_DIR: ${{ runner.tool_cache }}/googletest-v1.18.0
+          GTEST_CACHE_HIT: ${{ steps.gtest-cache.outputs.cache-hit }}
+        run: |
+          $zip = Join-Path $env:GTEST_DIR 'v1.18.0.zip'
+          if ($env:GTEST_CACHE_HIT -ne 'true' -or -not (Test-Path -LiteralPath $zip -PathType Leaf)) {
+            New-Item -ItemType Directory -Path $env:GTEST_DIR -Force | Out-Null
+            $tmp = "$zip.tmp"
+            Invoke-WebRequest -Uri 'https://github.com/google/googletest/archive/refs/tags/v1.18.0.zip' -OutFile $tmp
+            Move-Item -LiteralPath $tmp -Destination $zip -Force
+          }
+          "ATRIUM_GTEST_URL=$($zip.Replace('\', '/'))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Configure MSVC x64 and ASan runtime path
         shell: pwsh
         run: |
@@ -232,6 +372,8 @@ jobs:
           if-no-files-found: ignore
 
   debug:
+    needs: changes
+    if: needs.changes.outputs.full == 'true' || (needs.changes.outputs.native == 'true' && github.event_name != 'pull_request')
     runs-on: windows-2022
     timeout-minutes: 25
     env:
@@ -240,6 +382,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Cache GoogleTest v1.18.0
+        id: gtest-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.tool_cache }}/googletest-v1.18.0
+          key: googletest-v1.18.0-63b9c777
+      - name: Prepare GoogleTest archive
+        shell: pwsh
+        env:
+          GTEST_DIR: ${{ runner.tool_cache }}/googletest-v1.18.0
+          GTEST_CACHE_HIT: ${{ steps.gtest-cache.outputs.cache-hit }}
+        run: |
+          $zip = Join-Path $env:GTEST_DIR 'v1.18.0.zip'
+          if ($env:GTEST_CACHE_HIT -ne 'true' -or -not (Test-Path -LiteralPath $zip -PathType Leaf)) {
+            New-Item -ItemType Directory -Path $env:GTEST_DIR -Force | Out-Null
+            $tmp = "$zip.tmp"
+            Invoke-WebRequest -Uri 'https://github.com/google/googletest/archive/refs/tags/v1.18.0.zip' -OutFile $tmp
+            Move-Item -LiteralPath $tmp -Destination $zip -Force
+          }
+          "ATRIUM_GTEST_URL=$($zip.Replace('\', '/'))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Configure MSVC x64
         shell: pwsh
         run: |
@@ -288,3 +450,20 @@ jobs:
           name: debug-ctest-junit
           path: test-results/debug-ctest.xml
           if-no-files-found: ignore
+
+  ci-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes, lint, build-and-test, asan, debug]
+    if: always()
+    steps:
+      - name: Check upstream job results
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          set -euo pipefail
+          echo "Job results: $RESULTS"
+          if ! jq -e 'length > 0 and all(. == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null; then
+            echo "::error::One or more required jobs did not succeed: $RESULTS"
+            exit 1
+          fi
