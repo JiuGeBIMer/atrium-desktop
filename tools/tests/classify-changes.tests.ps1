@@ -68,11 +68,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'git mv failed in fixture repo' }
     & git -C $work commit -q -m 'move native file to docs'
 
-    $renameOut = & $classifierScript -EventName 'pull_request' -BaseRef 'main' -RepoRoot $work | ConvertFrom-Json -AsHashtable
+    $renameRaw = & $classifierScript -EventName 'pull_request' -BaseRef 'main' -RepoRoot $work
+    if ($LASTEXITCODE -ne 0) { throw "git-mv-out-of-native: expected classifier exit 0, got $LASTEXITCODE" }
+    $renameOut = $renameRaw | ConvertFrom-Json -AsHashtable
     $expectRename = @{ full = $false; lint = $true; native = $true; settings = $false; locales = $false; tools = $false; packaging = $false }
     Assert-Flags $renameOut $expectRename 'git-mv-out-of-native'
 
-    $missingBase = & $classifierScript -EventName 'pull_request' -BaseRef 'nonexistent-branch' -RepoRoot $work | ConvertFrom-Json -AsHashtable
+    $missingRaw = & $classifierScript -EventName 'pull_request' -BaseRef 'nonexistent-branch' -RepoRoot $work
+    if ($LASTEXITCODE -ne 0) { throw "missing-base-fallback: expected classifier exit 0, got $LASTEXITCODE" }
+    $missingBase = $missingRaw | ConvertFrom-Json -AsHashtable
     Assert-Flags $missingBase $allTrue 'missing-base-fallback'
 } finally {
     if (Test-Path -LiteralPath $tempRoot) {
@@ -84,3 +88,4 @@ try {
 }
 
 Write-Host 'Change classifier regressions passed (8 cases).'
+exit 0

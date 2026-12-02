@@ -89,11 +89,13 @@ function Resolve-CiChanges {
     $base = "origin/$BaseRef"
     & git -C $RepoRoot rev-parse --verify --quiet "$base^{commit}" *> $null
     if ($LASTEXITCODE -ne 0) {
+        $global:LASTEXITCODE = 0
         Write-Host "Base ref $base unavailable; falling back to full CI."
         return Get-ChangeClassification -EventName $EventName -BaseUnavailable $true
     }
     & git -C $RepoRoot merge-base $base HEAD *> $null
     if ($LASTEXITCODE -ne 0) {
+        $global:LASTEXITCODE = 0
         Write-Host "No common ancestor with $base; falling back to full CI."
         return Get-ChangeClassification -EventName $EventName -BaseUnavailable $true
     }
@@ -101,6 +103,7 @@ function Resolve-CiChanges {
     # --no-renames emits both old and new paths so moving a file out of native/ or settings/ still triggers its checks.
     $rawChanged = @(& git -C $RepoRoot -c core.quotepath=false diff --no-renames --name-only "$base...HEAD")
     if ($LASTEXITCODE -ne 0) {
+        $global:LASTEXITCODE = 0
         Write-Host "git diff failed for $base...HEAD; falling back to full CI."
         return Get-ChangeClassification -EventName $EventName -BaseUnavailable $true
     }
@@ -115,4 +118,5 @@ if ($MyInvocation.InvocationName -ne '.') {
     } else {
         $result | ConvertTo-Json -Compress
     }
+    exit 0
 }

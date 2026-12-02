@@ -105,18 +105,26 @@ jobs:
           GH_EVENT: ${{ github.event_name }}
           GH_BASE_REF: ${{ github.base_ref }}
           GH_BEFORE: ${{ github.event.before }}
-        # A push or a pull request: what it changed (and the units including a changed header).
+          CHANGES_FULL: ${{ needs.changes.outputs.full }}
+        # Run full lint when changes.full is true; otherwise scope incremental -Tidy/-Base to the changed files.
         run: |
           $baseArgs = @{}
-          if ($env:GH_EVENT -eq 'pull_request') {
-            $baseArgs = @{ Base = "origin/$env:GH_BASE_REF" }
-          } elseif ($env:GH_EVENT -eq 'push') {
-            $before = $env:GH_BEFORE
-            if ($before -and $before -notmatch '^0+$') {
-              git rev-parse --verify --quiet "$before^{commit}" *> $null
+          if ($env:CHANGES_FULL -ne 'true') {
+            if ($env:GH_EVENT -eq 'pull_request') {
+              $base = "origin/$env:GH_BASE_REF"
+              git rev-parse --verify --quiet "$base^{commit}" *> $null
               if ($LASTEXITCODE -eq 0) {
-                git merge-base --is-ancestor $before HEAD *> $null
-                if ($LASTEXITCODE -eq 0) { $baseArgs = @{ Base = $before } }
+                git merge-base $base HEAD *> $null
+                if ($LASTEXITCODE -eq 0) { $baseArgs = @{ Base = $base } }
+              }
+            } elseif ($env:GH_EVENT -eq 'push') {
+              $before = $env:GH_BEFORE
+              if ($before -and $before -notmatch '^0+$') {
+                git rev-parse --verify --quiet "$before^{commit}" *> $null
+                if ($LASTEXITCODE -eq 0) {
+                  git merge-base --is-ancestor $before HEAD *> $null
+                  if ($LASTEXITCODE -eq 0) { $baseArgs = @{ Base = $before } }
+                }
               }
             }
           }
