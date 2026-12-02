@@ -2,25 +2,28 @@
 
 #include "clock.h"
 #include "log.h"
-#include "ui/genie_minimize_helpers.h"
 
 #include <dwmapi.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace atrium {
-
-using namespace genie_detail;
 
 namespace {
 
 constexpr UINT WM_GENIE_PICTURE = WM_APP + 0x5E;
-constexpr UINT_PTR kWatchTimer = 0x4751, kFreshTimer = 0x4753, kStateTimer = 0x4754, kHwIdleTimer = 0x4755;
-constexpr UINT kWatchMs = 300, kStateMs = 16, kFreshMs = 180;
+constexpr UINT WM_GENIE_RESTORE = WM_APP + 0x5F;
+constexpr UINT_PTR kWatchTimer = 0x4751, kIdleTimer = 0x4752, kFreshTimer = 0x4753, kStateTimer = 0x4754, kHwIdleTimer = 0x4755;
+constexpr UINT kWatchMs = 300, kStateMs = 16, kFreshMs = 180, kIdleMs = 4000;
 constexpr ULONGLONG kDrawnMs = 350, kNearMs = 1000, kFarMs = 8000;
+constexpr double kHoldMs = 90;
+constexpr int kRows = 64, kBoundsPadPx = 8;
 constexpr size_t kPictureBudget = 128ULL * 1024 * 1024; // pictures of windows not in front stay, for their caption-button minimize
 constexpr wchar_t kOverlayClass[] = L"AtriumGenieOverlay";
 
@@ -36,6 +39,138 @@ void CALLBACK OnForeground(HWINEVENTHOOK, DWORD, HWND, LONG object, LONG, DWORD,
 {
     if (object == OBJID_WINDOW && g_genie)
         g_genie->Foreground();
+}
+
+bool QueryTransitionsDisabled(HWND h, BOOL& disabled)
+{
+    disabled = FALSE;
+    return SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &disabled, sizeof(disabled)));
+}
+
+void SetTransitionsDisabled(HWND h, bool disabled)
+{
+    const BOOL off = disabled ? TRUE : FALSE;
+    DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof(off));
+}
+
+bool IsWindowCloaked(HWND h)
+{
+    BOOL cloaked = FALSE;
+    return SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != FALSE;
+}
+
+bool SameProcessKey(const WindowSnapshotKey& a, const WindowSnapshotKey& b)
+{
+    return a.pid == b.pid && a.creationTime.dwLowDateTime == b.creationTime.dwLowDateTime && a.creationTime.dwHighDateTime == b.creationTime.dwHighDateTime;
+}
+
+RECT Frame(HWND h)
+{
+    RECT r{};
+    if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))))
+        GetWindowRect(h, &r);
+    return r;
+}
+
+RECT MonitorRect(const RECT& r)
+{
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi);
+    return mi.rcMonitor;
+}
+
+template<class FlightRange> RECT CollectFlightBounds(const FlightRange& flights, const RECT& fallback)
+{
+    std::vector<RECT> rects;
+    rects.reserve(flights.size() * 2);
+    for (const auto& g : flights) {
+        rects.push_back(g.from);
+        rects.push_back(g.to);
+    }
+    if (rects.empty()) {
+        if (IsRectEmpty(&fallback))
+            return {};
+        const RECT tight = ComputeTightFlightBounds(std::span<const RECT>(&fallback, 1), MonitorRect(fallback), kBoundsPadPx);
+        return IsRectEmpty(&tight) ? MonitorRect(fallback) : tight;
+    }
+    RECT clampBounds{};
+    for (const RECT& r : rects) {
+        const RECT m = MonitorRect(r);
+        if (IsRectEmpty(&clampBounds))
+            clampBounds = m;
+        else
+            UnionRect(&clampBounds, &clampBounds, &m);
+    }
+    const RECT tight = ComputeTightFlightBounds(rects, clampBounds, kBoundsPadPx);
+    return IsRectEmpty(&tight) ? MonitorRect(rects.front()) : tight;
+}
+
+// The large picture at the window's monitor resolution (1:1 for a 4K window), never below the old 1600 px.
+int LargePictureMax(HWND h)
+{
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi))
+        return 1600;
+    const LONG side = std::max(mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top);
+    return std::clamp(int(side), 1600, 3840);
+}
+
+bool SameSize(const RECT& a, const RECT& b)
+{
+    return std::abs((a.right - a.left) - (b.right - b.left)) <= 2 && std::abs((a.bottom - a.top) - (b.bottom - b.top)) <= 2;
+}
+
+// A window covering its whole monitor (fullscreen video, presentations): no layer is laid over it ahead of time.
+bool CoversMonitor(const RECT& frame)
+{
+    const RECT m = MonitorRect(frame);
+    return frame.left <= m.left && frame.top <= m.top && frame.right >= m.right && frame.bottom >= m.bottom;
+}
+
+bool Minimizable(HWND h)
+{
+    const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
+    return h && IsWindowVisible(h) && !IsIconic(h) && (style & WS_MINIMIZEBOX) && (style & WS_CAPTION) == WS_CAPTION && !GetWindow(h, GW_OWNER);
+}
+
+void PaintGenieSoftwareFlight(Canvas& c, const RECT& origin, const std::wstring& key, const WindowPicture& pic, const RECT& from, const RECT& to, float t,
+                              float alpha, int rows)
+{
+    const float opacity = (1 - GenieSmoothStep(0.86f, 1.f, t)) * alpha;
+    if (opacity <= 0.002f)
+        return;
+    GenieMeshInput in;
+    in.fromRect = from;
+    in.toRect = to;
+    const detail::GenieRowSlices s = detail::ComputeGenieRows(in, t, rows);
+    if (!s.valid)
+        return;
+    const float pw = float(pic.width), ph = float(pic.height), pad = float(kPicturePad), invS = 1.f / c.scale;
+    const float ox = float(s.vertical ? origin.left : origin.top), oy = float(s.vertical ? origin.top : origin.left);
+    const float hair = 0.5f * c.scale;
+    for (int i = 0; i < rows; ++i) {
+        const auto rowIdx = static_cast<size_t>(i);
+        const float p0 = s.a[rowIdx], p1 = s.a[rowIdx + 1] + hair;
+        if (p1 - p0 < 0.55f * c.scale)
+            continue;
+        const float lo0 = (s.lo[rowIdx] - ox) * invS, hi0 = (s.hi[rowIdx] - ox) * invS;
+        const float lo1 = (s.lo[rowIdx + 1] - ox) * invS, hi1 = (s.hi[rowIdx + 1] - ox) * invS;
+        const float y0 = (s.sign * p0 - oy) * invS, y1 = (s.sign * p1 - oy) * invS;
+        const float v0 = float(i) / rows, v1 = float(i + 1) / rows;
+        const float s0 = s.sign > 0 ? v0 : 1 - v1, s1 = s.sign > 0 ? v1 : 1 - v0;
+        std::array<D2D1_POINT_2F, 4> quad{};
+        D2D1_RECT_F src{};
+        if (s.vertical) {
+            quad = s.sign > 0 ? std::array{D2D1::Point2F(lo0, y0), D2D1::Point2F(hi0, y0), D2D1::Point2F(hi1, y1), D2D1::Point2F(lo1, y1)} :
+                                std::array{D2D1::Point2F(lo1, y1), D2D1::Point2F(hi1, y1), D2D1::Point2F(hi0, y0), D2D1::Point2F(lo0, y0)};
+            src = D2D1::RectF(pad, pad + s0 * ph, pad + pw, pad + s1 * ph);
+        } else {
+            quad = s.sign > 0 ? std::array{D2D1::Point2F(y0, lo0), D2D1::Point2F(y1, lo1), D2D1::Point2F(y1, hi1), D2D1::Point2F(y0, hi0)} :
+                                std::array{D2D1::Point2F(y1, lo1), D2D1::Point2F(y0, lo0), D2D1::Point2F(y0, hi0), D2D1::Point2F(y1, hi1)};
+            src = D2D1::RectF(pad + s0 * pw, pad, pad + s1 * pw, pad + ph);
+        }
+        c.ImageQuad(key, pic.image, src, quad, opacity);
+    }
 }
 
 } // namespace
@@ -708,6 +843,100 @@ void GenieMinimize::CancelHardwareFlights()
 {
     for (const auto& cb : DrainHardwareFlights())
         cb();
+}
+
+// Software fallback (no hardware host): the flights painted on GenieMinimize's own surface.
+void GenieMinimize::Launch(Flight f)
+{
+    f.key = L"genie|" + std::to_wstring(++flightGen_);
+    f.flightMs = flightMs_;
+    f.dissolveMs = dissolveMs_;
+    flights_.push_back(std::move(f));
+    Arm(flights_.back().from);
+    const RECT origin = surface_.Rect();
+    const float s = surface_.Scale();
+    const float maxW = float(origin.right - origin.left) / s, maxH = float(origin.bottom - origin.top) / s;
+    D2D1_RECT_F area = D2D1::RectF(1e9f, 1e9f, -1e9f, -1e9f);
+    for (const Flight& g : flights_)
+        for (const RECT& r : {g.from, g.to})
+            area = D2D1::RectF(std::min(area.left, float(r.left - origin.left) / s), std::min(area.top, float(r.top - origin.top) / s),
+                               std::max(area.right, float(r.right - origin.left) / s), std::max(area.bottom, float(r.bottom - origin.top) / s));
+    area =
+        D2D1::RectF(std::clamp(area.left, 0.f, maxW), std::clamp(area.top, 0.f, maxH), std::clamp(area.right, 0.f, maxW), std::clamp(area.bottom, 0.f, maxH));
+    if (area.right > area.left && area.bottom > area.top)
+        surface_.SetRegion(area);
+    else
+        surface_.SetRegionNone();
+    surface_.Invalidate();
+}
+
+// Out of the icon and landed: the window comes back under its picture, without an animation of its own.
+void GenieMinimize::RunRestores()
+{
+    std::vector<std::function<void()>> due;
+    for (Flight& f : flights_)
+        if (f.restoreDue && f.restore) {
+            std::function<void()> restore = std::exchange(f.restore, nullptr);
+            if (f.window && IsWindow(f.window)) {
+                if (!f.restoreTransitions) {
+                    AcquireTransitions(f.window);
+                    f.restoreTransitions = true;
+                }
+                due.push_back(std::move(restore));
+            }
+        }
+    for (const auto& restore : due)
+        restore();
+}
+
+void GenieMinimize::Paint(Canvas& c)
+{
+    for (auto it = flights_.begin(); it != flights_.end();) {
+        if (PaintOne(c, *it)) {
+            if (it->restoreTransitions) {
+                it->restoreTransitions = false;
+                ReleaseTransitions(it->window, !(skip_ && skip_(it->window)));
+            }
+            surface_.ForgetImage(it->key);
+            it = flights_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (!flights_.empty()) {
+        c.Continue();
+    } else {
+        surface_.SetRegionNone();
+        SetTimer(surface_.Hwnd(), kIdleTimer, kIdleMs, nullptr);
+    }
+}
+
+bool GenieMinimize::PaintOne(Canvas& c, Flight& f)
+{
+    if (f.startMs <= 0) {
+        f.startMs = c.now;
+        Log(L"genie: %s, first frame %.0f ms after it began", f.restore ? L"restore" : L"minimize", c.now - eventMs_);
+    }
+    const double ms = c.now - f.startMs;
+    const double flightMs = std::max(1.0, f.flightMs);
+    const double dissolveMs = std::max(1.0, f.dissolveMs);
+    const float t = float(std::clamp(ms / flightMs, 0.0, 1.0));
+    if (!f.restore && !f.restoreDue) {
+        PaintFlight(c, f, t, 1);
+        return t >= 1;
+    }
+    if (t >= 1 && !f.restoreDue) {
+        f.restoreDue = true;
+        PostMessageW(surface_.Hwnd(), WM_GENIE_RESTORE, 0, 0);
+    }
+    const float fade = 1 - GenieSmoothStep(float(flightMs + kHoldMs), float(flightMs + kHoldMs + dissolveMs), float(ms));
+    PaintFlight(c, f, 1 - t, fade);
+    return ms >= flightMs + kHoldMs + dissolveMs && !f.restore;
+}
+
+void GenieMinimize::PaintFlight(Canvas& c, const Flight& f, float t, float alpha)
+{
+    PaintGenieSoftwareFlight(c, surface_.Rect(), f.key, *f.picture, f.from, f.to, t, alpha, kRows);
 }
 
 } // namespace atrium

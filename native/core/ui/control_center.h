@@ -148,7 +148,7 @@ private:
     void PaintCast(Canvas& c, const Theme& t, D2D1_RECT_F card);
     void PaintCastDisplayRow(Canvas& c, const Theme& t, const WirelessDisplay& d, int idx, float w, float y);
     void PaintCastModes(Canvas& c, const Theme& t, float w, float y);
-    // control_center_lists.cpp: a page's list of n rows from y in at most `visible` of them, scrolled
+    // A page's list of n rows from y in at most `visible` of them, scrolled
     // within; `active` (or -1) is brought into view as the page opens. Returns the list's bottom.
     float PaintList(Canvas& c, const Theme& t, List list, float y, int n, float rowH, int visible, int active, const std::function<void(int, float)>& row);
     bool ScrollListAt(POINT screen, int delta);
@@ -179,60 +179,18 @@ private:
     void Place();
     void ShowPage(Page page);
     void Back();
+    static void OpenUri(const wchar_t* uri);
     void SetSliderAt(const std::wstring& id, float x);
     void SetBrightnessAsync(int percent);
-    bool SetVolumeIf(int v, bool unmute)
-    {
-        if (v == status_.volume && (!unmute || !status_.muted))
-            return false;
-        status_.volume = v;
-        status_.muted = status_.muted && !unmute;
-        fastWorker_.Post(L"vol", [v] { SetVolume(v); });
-        return true;
-    }
-    void WifiOp(WifiNetwork n, bool connect, UINT delayMs)
-    {
-        KillTimer(surface_.Hwnd(), kWifiAgainTimer);
-        wifiWorker_.Post({}, [this, n = std::move(n), connect, gen = scanGen_, delayMs] {
-            connect ? ConnectWifi(n) : DisconnectWifi(&n.interfaceGuid);
-            PostResult(WM_APP + 0x51, [] {}, gen, LPARAM(delayMs));
-        });
-    }
-    void CastOp(std::wstring t)
-    {
-        slowWorker_.Post({}, [this, t = std::move(t), g = castGen_]() mutable {
-            bool ok = t.empty() ? StopProjecting() : ProjectTo(t);
-            PostResult(WM_APP + 0x56, [this, g, ok, &t] { castSlot_.emplace((WPARAM(g) << 1) | WPARAM(ok), std::move(t)); });
-        });
-    }
+    bool SetVolumeIf(int v, bool unmute);
+    void WifiOp(WifiNetwork n, bool connect, UINT delayMs);
+    void CastOp(std::wstring t);
     void OnProjected();
     void OnRadiosResult();
     void OnAudioResult();
     void OnWifiList();
     bool ActivateSubpage(const std::wstring& id);
-    bool OnAsync(UINT m, WPARAM w, LPARAM l)
-    {
-        if (m == WM_APP + 0x59 && (ProjectionMode(w) != mode_ || int(l) != monitors_)) {
-            mode_ = ProjectionMode(w);
-            monitors_ = int(l);
-            surface_.Invalidate();
-        } else if (m == WM_APP + 0x51 && unsigned(w) == scanGen_ && surface_.Visible()) {
-            SetTimer(surface_.Hwnd(), kWifiAgainTimer, UINT(l), nullptr);
-        } else if (m == WM_TIMER && (w == kRadioRefreshTimer || w == kWifiAgainTimer)) {
-            KillTimer(surface_.Hwnd(), w);
-            if (surface_.Visible()) {
-                if (w == kRadioRefreshTimer)
-                    ReadRadios(true);
-                else if (onChanged)
-                    onChanged();
-                if (w == kWifiAgainTimer || std::exchange(wifiWriteDone_, false))
-                    Scan(false);
-            }
-        } else if (m != WM_APP + 0x59 && m != WM_APP + 0x51) {
-            return false;
-        }
-        return true;
-    }
+    bool OnAsync(UINT m, WPARAM w, LPARAM l);
     void StopTimers()
     {
         if (HWND h = surface_.Hwnd())

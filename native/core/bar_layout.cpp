@@ -1,7 +1,6 @@
 // Bar layout: monitor/DPI/edge resolution, geometry and overflow fitting,
 // scene/hit-target building with icon caching, and window/AppBar placement.
 #include "bar.h"
-#include "bar_entries.h"
 
 #include "clock.h"
 #include "render/ui_font.h"
@@ -348,6 +347,37 @@ void Bar::ResolveTaskIcon(const TaskItem& t, int iconPx, std::map<std::wstring, 
         it.image = c.image;
         it.imageId = c.id;
         keep[t.key] = c;
+    }
+}
+
+// The right-hand group on the scene: each entry a plate (the status entry and Show Desktop as wide as
+// they are), its hit cell splitting the gaps; the last one reaches to the bar's very end.
+void Bar::PlaceRight(BarScene& scene, const std::array<RightEntry, 8>& right, const EntryMetrics& m, float timePx, float datePx)
+{
+    const RightEntry* last = nullptr;
+    for (const auto& e : right)
+        last = e.shown && !last ? &e : last;
+    for (const auto& e : right) {
+        if (!e.shown)
+            continue;
+        hits_.push_back({e.key, RECT{e.left - m.gap / 2, m.hitTop, &e == last ? m.barEnd : e.left + e.width + m.gap / 2, m.hitBottom}});
+        const D2D1_RECT_F plate = D2D1::RectF(float(e.left), m.plateTop, float(e.left + e.width), m.plateTop + float(m.plate));
+        if (e.key == kClockKey) {
+            scene.clock = plate;
+            scene.timePx = timePx;
+            scene.datePx = datePx;
+            continue;
+        }
+        SceneItem it;
+        it.key = e.key;
+        it.glyph = e.glyph;
+        it.plate = plate;
+        // The icon's square centred on the plate; a wider entry draws across its slot.
+        const bool square = e.width == m.plate;
+        const float il = square ? float(e.left) + float(m.plate - m.icon) / 2 : float(e.left), iw = square ? float(m.icon) : float(e.width);
+        it.icon = D2D1::RectF(il, m.iconTop, il + iw, m.iconTop + float(m.icon));
+        it.badge = e.key == kNotifyKey ? unread_ : 0;
+        scene.extras.push_back(std::move(it));
     }
 }
 

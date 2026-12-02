@@ -6,7 +6,9 @@
 #include "ui/control_layout.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
 #include <utility>
 
@@ -19,6 +21,8 @@ using control::kPad;
 using control::kRowH;
 using control::kTopH;
 using control::kW;
+
+constexpr float kScrollerW = 3.5f, kScrollerInset = 4, kScrollerMinH = 22;
 
 D2D1_COLOR_F Alpha(D2D1_COLOR_F c, float a) { return D2D1::ColorF(c.r, c.g, c.b, c.a * a); }
 
@@ -663,6 +667,118 @@ void ControlCenter::PaintCast(Canvas& c, const Theme& t, D2D1_RECT_F card)
     c.Line(kPad + 4, y + 2, w - kPad - 4, y + 2, t.divider);
     Link(c, t, L"castproject", Tr(L"Project to this PC"), kPad - 4, w / 2 + 10, y, 0);
     Link(c, t, L"castpanel", Tr(L"System cast panel"), w / 2 + 18, w - kPad + 4, y, 2);
+}
+
+std::wstring WifiTileSubtitle(const SystemStatus& status, bool radiosRead, bool wifiPresent, bool wifiOn, bool privateMode)
+{
+    bool hasWired = status.links.empty() && status.connected && !status.wifi;
+    bool hasWifi = status.links.empty() && status.connected && status.wifi;
+    std::wstring wifiName = hasWifi ? status.network : L"";
+    for (const auto& l : status.links) {
+        if (l.kind == NetworkLink::Kind::Wifi) {
+            hasWifi = true;
+            wifiName = wifiName.empty() ? (l.network.empty() ? l.alias : l.network) : wifiName;
+        } else
+            hasWired = true;
+    }
+    if (radiosRead && (!wifiPresent || !wifiOn))
+        return Tr(!wifiPresent ? (hasWired ? L"Ethernet" : L"No Wi-Fi adapter") : (hasWired ? L"Off · Ethernet" : L"Off"));
+    std::wstring wifiLabel = privateMode ? std::wstring(Tr(L"Connected")) : std::move(wifiName);
+    if (hasWired && hasWifi)
+        return TrFormat(L"Ethernet · %s", wifiLabel.c_str());
+    return hasWifi ? wifiLabel : Tr(hasWired ? L"Ethernet" : L"Not connected");
+}
+
+void ControlCenter::PaintWifiLocationPrompt(Canvas& c, const Theme& t, float w, float& y)
+{
+    c.Text(Tr(L"Location access is needed to list Wi-Fi networks"), D2D1::RectF(kPad, y, w - kPad, y + kRowH), 12.5f, t.subtext, DWRITE_FONT_WEIGHT_NORMAL, 1,
+           true);
+    y += kRowH;
+    const D2D1_RECT_F row = D2D1::RectF(kPad - 4, y + 2, w - kPad + 4, y + kRowH - 2);
+    if (float hv = Hover(c, L"locsettings", hover_ == L"locsettings"); hv > 0.001f)
+        c.Fill(row, (row.bottom - row.top) / 2, Alpha(pressed_ == L"locsettings" ? t.press : t.hover, hv));
+    c.Text(Tr(L"Open location settings"), D2D1::RectF(row.left + 12, row.top, row.right - 12, row.bottom), 13, t.accent, DWRITE_FONT_WEIGHT_SEMI_BOLD, 1);
+    hits_.push_back({row, L"locsettings"});
+    y += kRowH;
+}
+
+void ControlCenter::PaintWifiEmpty(Canvas& c, const Theme& t, float w, float& y)
+{
+    auto message = [&](const wchar_t* text) {
+        c.Text(text, D2D1::RectF(kPad, y, w - kPad, y + kRowH), 13, t.subtext, DWRITE_FONT_WEIGHT_NORMAL, 1);
+        y += kRowH;
+    };
+    if (radiosRead_ && !radios_.wifiOn)
+        message(Tr(L"Wi-Fi is off"));
+    else if (!scanned_)
+        message(Tr(L"Searching for networks…"));
+    else if (wifiStatus_ == WifiListStatus::AccessDenied)
+        PaintWifiLocationPrompt(c, t, w, y);
+    else
+        message(Tr(wifiStatus_ == WifiListStatus::Error ? L"Could not read Wi-Fi networks" : L"No Wi-Fi networks found"));
+}
+
+float ControlCenter::PaintList(Canvas& c, const Theme& t, List list, float y, int n, float rowH, int visible, int active,
+                               const std::function<void(int, float)>& row)
+{
+    ListScroll& s = lists_[size_t(list)];
+    const float viewH = float(std::clamp(n, 0, visible)) * rowH, bottom = y + viewH;
+    s.Fit(float(std::max(n, 0)) * rowH, viewH);
+    listRooms_[size_t(list)] = D2D1::RectF(0, y, kW, bottom);
+    if (n <= 0)
+        return y;
+    if (std::exchange(listReveal_[size_t(list)], false)) {
+        if (active >= 0)
+            s.Reveal(float(active) * rowH, float(active + 1) * rowH);
+        s.Flash(c.now); // more than it shows: say so as the page opens
+    }
+    if (s.Step(c.now))
+        c.Continue(), listMoved_ = true;
+
+    const size_t firstHit = hits_.size();
+    const bool scrolls = s.Scrolls();
+    if (scrolls) {
+        // Clipped to the room; an end fades as far as there is more past it.
+        const float top = s.TopFade() / viewH, end = s.BottomFade() / viewH;
+        const std::array<D2D1_GRADIENT_STOP, 4> stops = {{{0, D2D1::ColorF(0, 0, 0, top > 0 ? 0.f : 1.f)},
+                                                          {top, D2D1::ColorF(0, 0, 0, 1)},
+                                                          {1 - end, D2D1::ColorF(0, 0, 0, 1)},
+                                                          {1, D2D1::ColorF(0, 0, 0, end > 0 ? 0.f : 1.f)}}};
+        c.BeginFade(D2D1::Point2F(0, y), D2D1::Point2F(0, bottom), stops, D2D1::RectF(0, y, kW, bottom));
+    }
+    for (int i = 0; i < n; ++i)
+        if (const float ry = y + float(i) * rowH - s.Offset(); ry + rowH > y && ry < bottom)
+            row(i, ry);
+    if (scrolls)
+        c.EndFade();
+    // A row scrolled half out is clickable only where it shows.
+    for (size_t i = firstHit; i < hits_.size(); ++i) {
+        D2D1_RECT_F& r = hits_[i].rect;
+        r.top = std::max(r.top, y), r.bottom = std::min(r.bottom, bottom);
+    }
+    hits_.erase(std::remove_if(hits_.begin() + std::ptrdiff_t(firstHit), hits_.end(), [](const Hit& h) { return h.rect.bottom <= h.rect.top; }), hits_.end());
+
+    if (const float a = s.ScrollerAlpha(c.now); a > 0.001f) {
+        c.Continue(); // until it has faded
+        const float track = viewH - 2 * kScrollerInset, th = std::max(kScrollerMinH, track * viewH / (float(n) * rowH));
+        const float ty = y + kScrollerInset + (track - th) * (s.Max() > 0 ? s.Offset() / s.Max() : 0);
+        const bool halo = c.halo;
+        c.halo = false;
+        c.Fill(D2D1::RectF(kW - kScrollerInset - kScrollerW, ty, kW - kScrollerInset, ty + th), kScrollerW / 2,
+               D2D1::ColorF(t.text.r, t.text.g, t.text.b, t.text.a * 0.34f * a));
+        c.halo = halo;
+    }
+    return bottom;
+}
+
+// Rows glide under a still pointer: what it is over changes without a mouse move.
+void ControlCenter::RehoverAfterScroll()
+{
+    POINT p;
+    if (!std::exchange(listMoved_, false) || !tracking_ || !dragging_.empty() || !GetCursorPos(&p))
+        return;
+    if (std::wstring h = HitAt(surface_.ScreenToContent(p)); h != hover_)
+        hover_ = std::move(h), surface_.Invalidate();
 }
 
 } // namespace atrium

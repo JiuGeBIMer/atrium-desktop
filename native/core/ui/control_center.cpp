@@ -20,6 +20,7 @@ using control::kRowH;
 using control::kTopH;
 using control::kW;
 constexpr UINT WM_WIFI_LIST = WM_APP + 0x50;   // wParam generation, lParam WifiListResult*
+constexpr UINT WM_WIFI_AGAIN = WM_APP + 0x51;  // wParam generation, lParam delay ms
 constexpr UINT WM_CC_RADIOS = WM_APP + 0x52;   // lParam RadioRead*
 constexpr UINT WM_CC_BRIGHT = WM_APP + 0x53;   // the brightness worker is done (wParam: the value it set last)
 constexpr UINT WM_CC_AUDIO = WM_APP + 0x54;    // lParam AudioRead*
@@ -59,16 +60,6 @@ bool NetworkStateChanged(const SystemStatus& a, const SystemStatus& b)
     }
     return false;
 }
-void OpenUri(const wchar_t* uri)
-{
-    LaunchRequest req;
-    req.target = uri;
-    req.verb = L"open";
-    req.kind = LaunchTargetKind::Uri;
-    req.privilege = LaunchPrivilege::ShellDefault;
-    ShellLaunchAsync(std::move(req));
-}
-
 // Win+K: the system's casting panel (a public shortcut, D11).
 void SendWinK()
 {
@@ -82,6 +73,16 @@ void SendWinK()
 }
 
 } // namespace
+
+void ControlCenter::OpenUri(const wchar_t* uri)
+{
+    LaunchRequest req;
+    req.target = uri;
+    req.verb = L"open";
+    req.kind = LaunchTargetKind::Uri;
+    req.privilege = LaunchPrivilege::ShellDefault;
+    ShellLaunchAsync(std::move(req));
+}
 
 ControlCenter::ControlCenter(HINSTANCE instance) : surface_(instance, L"Atrium Control Center", true), stopEvent_(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 {
@@ -771,6 +772,162 @@ bool ControlCenter::Message(UINT m, WPARAM w, LPARAM l, LRESULT& /*result*/)
         return false;
     default: return OnAsync(m, w, l);
     }
+}
+
+bool ControlCenter::SetVolumeIf(int v, bool unmute)
+{
+    if (v == status_.volume && (!unmute || !status_.muted))
+        return false;
+    status_.volume = v;
+    status_.muted = status_.muted && !unmute;
+    fastWorker_.Post(L"vol", [v] { SetVolume(v); });
+    return true;
+}
+
+void ControlCenter::WifiOp(WifiNetwork n, bool connect, UINT delayMs)
+{
+    KillTimer(surface_.Hwnd(), kWifiAgainTimer);
+    wifiWorker_.Post({}, [this, n = std::move(n), connect, gen = scanGen_, delayMs] {
+        connect ? ConnectWifi(n) : DisconnectWifi(&n.interfaceGuid);
+        PostResult(WM_WIFI_AGAIN, [] {}, gen, LPARAM(delayMs));
+    });
+}
+
+void ControlCenter::CastOp(std::wstring t)
+{
+    slowWorker_.Post({}, [this, t = std::move(t), g = castGen_]() mutable {
+        bool ok = t.empty() ? StopProjecting() : ProjectTo(t);
+        PostResult(WM_CC_PROJECTED, [this, g, ok, &t] { castSlot_.emplace((WPARAM(g) << 1) | WPARAM(ok), std::move(t)); });
+    });
+}
+
+bool ControlCenter::OnAsync(UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_CC_MODE && (ProjectionMode(w) != mode_ || int(l) != monitors_)) {
+        mode_ = ProjectionMode(w);
+        monitors_ = int(l);
+        surface_.Invalidate();
+    } else if (m == WM_WIFI_AGAIN && unsigned(w) == scanGen_ && surface_.Visible()) {
+        SetTimer(surface_.Hwnd(), kWifiAgainTimer, UINT(l), nullptr);
+    } else if (m == WM_TIMER && (w == kRadioRefreshTimer || w == kWifiAgainTimer)) {
+        KillTimer(surface_.Hwnd(), w);
+        if (surface_.Visible()) {
+            if (w == kRadioRefreshTimer)
+                ReadRadios(true);
+            else if (onChanged)
+                onChanged();
+            if (w == kWifiAgainTimer || std::exchange(wifiWriteDone_, false))
+                Scan(false);
+        }
+    } else if (m != WM_CC_MODE && m != WM_WIFI_AGAIN) {
+        return false;
+    }
+    return true;
+}
+
+bool ControlCenter::ActivateSubpage(const std::wstring& id)
+{
+    if (id.starts_with(L"disp:")) {
+        size_t i = size_t(std::stoul(id.substr(5)));
+        if (i < displays_.size() && connecting_.empty() && displays_[i].id != projecting_) {
+            connecting_ = displays_[i].id;
+            CastOp(connecting_);
+            surface_.Invalidate();
+        }
+        return true;
+    }
+    if (id == L"castoff") {
+        CastOp({});
+        return true;
+    }
+    if (id.starts_with(L"mode:")) {
+        const ProjectionMode modes[4] = {ProjectionMode::Internal, ProjectionMode::Clone, ProjectionMode::Extend, ProjectionMode::External};
+        ProjectionMode m = modes[std::clamp(int(std::stoul(id.substr(5))), 0, 3)];
+        Close();
+        fastWorker_.Post(L"sm", [m] { SetProjectionMode(m); });
+        return true;
+    }
+    if (id.starts_with(L"out:")) {
+        size_t i = size_t(std::stoul(id.substr(4)));
+        if (i < outputs_.size() && !outputs_[i].isDefault) {
+            for (size_t k = 0; k < outputs_.size(); ++k)
+                outputs_[k].isDefault = k == i;
+            outputIntent_ = outputs_[i].id;
+            ++audioGen_;
+            WriteOutput();
+            surface_.Invalidate();
+        }
+        return true;
+    }
+    if (id.starts_with(L"amute:")) {
+        size_t i = size_t(std::stoul(id.substr(6)));
+        if (i < apps_.size()) {
+            apps_[i].muted = !apps_[i].muted;
+            ++audioGen_;
+            fastWorker_.Post(L"am:" + apps_[i].key, [key = apps_[i].key, m = apps_[i].muted] { SetAppMute(key, m); });
+            surface_.Invalidate();
+        }
+        return true;
+    }
+    if (id == L"locsettings") {
+        Close();
+        OpenUri(L"ms-settings:privacy-location");
+        return true;
+    }
+    if (id.starts_with(L"disconnect:")) {
+        size_t i = size_t(std::stoul(id.substr(11)));
+        if (i < networks_.size() && networks_[i].connected)
+            WifiOp(networks_[i], false, 1500);
+        return true;
+    }
+    if (id.starts_with(L"net:")) {
+        size_t i = size_t(std::stoul(id.substr(4)));
+        if (i >= networks_.size() || networks_[i].connected)
+            return true;
+        WifiNetwork n = networks_[i];
+        if (n.profile.empty()) {
+            Close();
+            OpenUri(L"ms-availablenetworks:");
+        } else {
+            WifiOp(n, true, 4000);
+            scanning_ = true;
+            surface_.Invalidate();
+        }
+        return true;
+    }
+    return false;
+}
+
+ControlCenter::Page ControlCenter::PageOf(List list)
+{
+    return list == List::Wifi ? Page::Wifi : list == List::Bluetooth ? Page::Bluetooth : list == List::Displays ? Page::Cast : Page::Sound;
+}
+
+// The wheel over a list of the page showing scrolls it (only that one, as on macOS).
+bool ControlCenter::ScrollListAt(POINT screen, int delta)
+{
+    if (page_ == Page::Main || !dragging_.empty())
+        return false;
+    const POINT p = surface_.ScreenToContent(screen);
+    const float s = surface_.Scale(), x = float(p.x) / s, y = float(p.y) / s - cardTop_;
+    for (size_t i = 0; i < size_t(List::Count); ++i) {
+        const List list = List(i);
+        const D2D1_RECT_F& r = listRooms_[i];
+        if (PageOf(list) == page_ && x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+            return lists_[i].Wheel(delta, list == List::Apps ? kAppRowH : kRowH, ClockMs()) && (surface_.Invalidate(), true);
+    }
+    return false;
+}
+
+// A page's lists back at their top (Page::Main: every page's, as the centre opens).
+void ControlCenter::ResetLists(Page page)
+{
+    for (size_t i = 0; i < size_t(List::Count); ++i)
+        if (page == Page::Main || PageOf(List(i)) == page) {
+            lists_[i].Reset();
+            listRooms_[i] = {};
+            listReveal_[i] = true;
+        }
 }
 
 } // namespace atrium

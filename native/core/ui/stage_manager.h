@@ -171,12 +171,12 @@ private:
     static void CollectEntryIconKeys(const std::vector<std::wstring>& keys, int iconPx, size_t maxIcons, std::unordered_set<std::wstring>& out);
     static int NearestWindowDepth(const std::unordered_map<HWND, int>& depth, const std::unordered_map<HWND, Parked>& parked, const Set& set);
     void SyncMoveHook();
-    // A window being dragged (stage_drag.cpp): which group it is over, and what happens where it lands.
+    // A window being dragged (stage_manager.cpp): which group it is over, and what happens where it lands.
     void BeginDrag(HWND window);
     void StepDrag(POINT screen);
     void FinishDrag(HWND window);
     void CancelDrag();
-    // The cards' close buttons (stage_close.cpp): painted at `corner` (the front picture's top right, the
+    // The cards' close buttons (stage_paint.cpp / stage_manager.cpp): painted at `corner` (the front picture's top right, the
     // card's own coordinates) and kept for the pointer at `at` (where it shows); the pointer's messages.
     void PaintClose(Canvas& c, Entry& e, int index, D2D1_POINT_2F corner, D2D1_POINT_2F at, float shown);
     int CloseAt(POINT pt) const;

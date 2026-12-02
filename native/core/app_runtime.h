@@ -200,7 +200,7 @@ void HandleAgentDragLeaveMessage(WPARAM w);
 void HandleAgentDropFilesMessage(LPARAM l);
 
 void InitializeSubsystems(HINSTANCE instance, Settings& settings);
-void InitializeMenuBar(HINSTANCE instance); // app_menubar.cpp
+void InitializeMenuBar(HINSTANCE instance); // app_bars.cpp
 // The settings app asked Launchpad to choose apps (WM_ATRIUM_PICK_APPS); the answer goes to the server.
 void PickAppsForSettings(uint64_t id, PickPurpose purpose);
 void ShutdownApp(HANDLE mutex, std::thread& startupThread);

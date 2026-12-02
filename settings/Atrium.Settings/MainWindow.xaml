@@ -35,7 +35,7 @@
         </Border>
         <!-- ============ Sidebar ============ -->
         <!-- The list scrolls under the footer (the core's state, an update), which a gradient mask on the
-             list keeps clear (MainWindow.Sidebar.cs); the mask grows with the footer. -->
+             list keeps clear (MainWindow.xaml.cs); the mask grows with the footer. -->
         <Grid Grid.Row="1" Padding="12,16,12,0">
             <Grid x:Name="NavHost">
                 <ListView x:Name="Nav" SelectionMode="Single" SelectionChanged="OnNavChanged" Padding="0,0,12,0"

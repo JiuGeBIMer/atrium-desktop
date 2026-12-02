@@ -31,8 +31,6 @@ add_custom_target(atrium_shaders DEPENDS ${shader_headers})
 add_library(atrium_core_lib STATIC
     app_menus.cpp
     bar.cpp
-    bar_drop.cpp
-    bar_entries.cpp
     bar_input.cpp
     bar_layout.cpp
     bar_render.cpp
@@ -99,10 +97,8 @@ add_library(atrium_core_lib STATIC
     shell/jump_list.cpp
     shell/folder_stacks.cpp
     shell/wechat_source.cpp
-    shell/wechat_open.cpp
     shell/feishu_source.cpp
     ui/surface.cpp
-    ui/surface_paint.cpp
     ui/popup_theme.cpp
     ui/canvas.cpp
     ui/start_menu.cpp
@@ -113,12 +109,10 @@ add_library(atrium_core_lib STATIC
     ui/start_menu_paint.cpp
     ui/notifications.cpp
     ui/notification_paint.cpp
-    ui/notification_popup.cpp
     ui/tray_panel.cpp
     ui/tray_panel_popup.cpp
     ui/calendar_panel.cpp
     ui/control_center.cpp
-    ui/control_center_lists.cpp
     ui/control_center_paint.cpp
     ui/control_modules.cpp
     ui/desktop_widgets.cpp
@@ -127,7 +121,6 @@ add_library(atrium_core_lib STATIC
     ui/widget_stacking.cpp
     ui/folder_stack_popup.cpp
     ui/genie_minimize.cpp
-    ui/genie_minimize_paint.cpp
     ui/glass_menu.cpp
     ui/menu_bar.cpp
     ui/ime_bubble.cpp
@@ -138,11 +131,8 @@ add_library(atrium_core_lib STATIC
     ui/launchpad_drag.cpp
     ui/now_playing_card.cpp
     ui/stage_manager.cpp
-    ui/stage_drag.cpp
-    ui/stage_close.cpp
     ui/stage_layout.cpp
     ui/stage_paint.cpp
-    ui/stage_restore.cpp
     ui/stage_fade.cpp
     ui/stage_windows.cpp
     ui/window_snapshot.cpp
@@ -153,13 +143,10 @@ add_library(atrium_core_lib STATIC
     ui/window_peek.cpp
     ui/window_preview.cpp
     ui/widget_faces.cpp
-    ui/widget_calendar_face.cpp
     ui/widget_weather_face.cpp
-    ui/widget_network_face.cpp
     shell/notification_listener.cpp
     shell/usb_volume.cpp
     render/bar_painter.cpp
-    render/bar_item_painter.cpp
     render/bar_extras_painter.cpp
     render/battery_glyph.cpp
     render/ime_glyph.cpp
@@ -187,7 +174,7 @@ target_link_libraries(atrium_core_lib PUBLIC
     dwmapi version propsys shlwapi oleaut32 uuid imm32 powrprof wlanapi windowscodecs winhttp setupapi taskschd
     iphlpapi advapi32 comctl32 icu wbemuuid secur32 winsqlite3)
 
-add_executable(atrium_core WIN32 main.cpp app_launch.cpp app_runtime.cpp app_bars.cpp app_handlers.cpp app_menubar.cpp core.rc core.manifest)
+add_executable(atrium_core WIN32 main.cpp app_launch.cpp app_runtime.cpp app_bars.cpp app_handlers.cpp core.rc core.manifest)
 # build/win-x64/<Config>/Atrium.exe
 set_target_properties(atrium_core PROPERTIES OUTPUT_NAME "Atrium" RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 # The interface face (D40) next to the exe, as in the package.
