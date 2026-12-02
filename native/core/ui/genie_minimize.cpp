@@ -17,13 +17,11 @@ using namespace genie_detail;
 
 namespace {
 
-constexpr UINT WM_GENIE_PICTURE = WM_APP + 0x5E, WM_GENIE_RESTORE = WM_APP + 0x5F;
-constexpr UINT_PTR kWatchTimer = 0x4751, kIdleTimer = 0x4752, kFreshTimer = 0x4753, kStateTimer = 0x4754, kHwIdleTimer = 0x4755;
-constexpr UINT kWatchMs = 300, kStateMs = 16, kIdleMs = 4000, kFreshMs = 180;
+constexpr UINT WM_GENIE_PICTURE = WM_APP + 0x5E;
+constexpr UINT_PTR kWatchTimer = 0x4751, kFreshTimer = 0x4753, kStateTimer = 0x4754, kHwIdleTimer = 0x4755;
+constexpr UINT kWatchMs = 300, kStateMs = 16, kFreshMs = 180;
 constexpr ULONGLONG kDrawnMs = 350, kNearMs = 1000, kFarMs = 8000;
-constexpr int kRows = 64;
 constexpr size_t kPictureBudget = 128ULL * 1024 * 1024; // pictures of windows not in front stay, for their caption-button minimize
-constexpr double kHoldMs = 90;
 constexpr wchar_t kOverlayClass[] = L"AtriumGenieOverlay";
 
 GenieMinimize* g_genie = nullptr; // the one effect, for its hook
@@ -197,7 +195,7 @@ std::vector<std::function<void()>> GenieMinimize::DrainHardwareFlights()
     }
     std::vector<std::function<void()>> pendingCallbacks = stateMachine_.DrainOnShutdown([](HWND h) { return IsWindow(h) != FALSE; });
     for (HardwareFlight& f : hwFlights_) {
-        if (!f.isRestore && f.window == held_)
+        if ((!f.isRestore || f.turned) && f.window == held_)
             Release(f.window);
         if (f.restoreTransitions) {
             f.restoreTransitions = false;
@@ -565,8 +563,16 @@ void GenieMinimize::LaunchHardwareFlight(HWND window, const CachedPictureHit& hi
     const double nowMs = ClockMs();
     primed_ = nullptr;
     primedPicture_ = 0;
+    const bool turns = isRestore && stateMachine_.TurnsBack(window);
     const uint64_t id =
         isRestore ? stateMachine_.BeginRestore(window, nowMs, std::move(cb)) : stateMachine_.BeginMinimize(window, nowMs, std::move(cb), waitForCover);
+    // The window's flight under way goes on (turned back, or already pouring out): no second one (#300).
+    if (const auto it = std::ranges::find_if(hwFlights_, [id](const HardwareFlight& hf) { return hf.id == id; }); it != hwFlights_.end()) {
+        if (turns)
+            it->isRestore = it->turned = true, it->phaseStartMs = nowMs;
+        PublishHardwareFlights();
+        return;
+    }
     hwFlights_.push_back(HardwareFlight{id, hit.pictureId, hit.picture, hit.frame, to, window, isRestore, false, false, nowMs, flightMs_, dissolveMs_});
     PublishHardwareFlights();
 }
@@ -662,7 +668,7 @@ void GenieMinimize::TickHardwareFlights(double nowMs)
             ++it;
             continue;
         }
-        if (!it->isRestore && it->window == held_)
+        if ((!it->isRestore || it->turned) && it->window == held_)
             Release(it->window);
         if (it->restoreTransitions) {
             it->restoreTransitions = false;
@@ -702,99 +708,6 @@ void GenieMinimize::CancelHardwareFlights()
 {
     for (const auto& cb : DrainHardwareFlights())
         cb();
-}
-
-void GenieMinimize::Launch(Flight f)
-{
-    f.key = L"genie|" + std::to_wstring(++flightGen_);
-    f.flightMs = flightMs_;
-    f.dissolveMs = dissolveMs_;
-    flights_.push_back(std::move(f));
-    Arm(flights_.back().from);
-    const RECT origin = surface_.Rect();
-    const float s = surface_.Scale();
-    const float maxW = float(origin.right - origin.left) / s, maxH = float(origin.bottom - origin.top) / s;
-    D2D1_RECT_F area = D2D1::RectF(1e9f, 1e9f, -1e9f, -1e9f);
-    for (const Flight& g : flights_)
-        for (const RECT& r : {g.from, g.to})
-            area = D2D1::RectF(std::min(area.left, float(r.left - origin.left) / s), std::min(area.top, float(r.top - origin.top) / s),
-                               std::max(area.right, float(r.right - origin.left) / s), std::max(area.bottom, float(r.bottom - origin.top) / s));
-    area =
-        D2D1::RectF(std::clamp(area.left, 0.f, maxW), std::clamp(area.top, 0.f, maxH), std::clamp(area.right, 0.f, maxW), std::clamp(area.bottom, 0.f, maxH));
-    if (area.right > area.left && area.bottom > area.top)
-        surface_.SetRegion(area);
-    else
-        surface_.SetRegionNone();
-    surface_.Invalidate();
-}
-
-// Out of the icon and landed: the window comes back under its picture, without an animation of its own.
-void GenieMinimize::RunRestores()
-{
-    std::vector<std::function<void()>> due;
-    for (Flight& f : flights_)
-        if (f.restoreDue && f.restore) {
-            std::function<void()> restore = std::exchange(f.restore, nullptr);
-            if (f.window && IsWindow(f.window)) {
-                if (!f.restoreTransitions) {
-                    AcquireTransitions(f.window);
-                    f.restoreTransitions = true;
-                }
-                due.push_back(std::move(restore));
-            }
-        }
-    for (const auto& restore : due)
-        restore();
-}
-
-void GenieMinimize::Paint(Canvas& c)
-{
-    for (auto it = flights_.begin(); it != flights_.end();) {
-        if (PaintOne(c, *it)) {
-            if (it->restoreTransitions) {
-                it->restoreTransitions = false;
-                ReleaseTransitions(it->window, !(skip_ && skip_(it->window)));
-            }
-            surface_.ForgetImage(it->key);
-            it = flights_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    if (!flights_.empty()) {
-        c.Continue();
-    } else {
-        surface_.SetRegionNone();
-        SetTimer(surface_.Hwnd(), kIdleTimer, kIdleMs, nullptr);
-    }
-}
-
-bool GenieMinimize::PaintOne(Canvas& c, Flight& f)
-{
-    if (f.startMs <= 0) {
-        f.startMs = c.now;
-        Log(L"genie: %s, first frame %.0f ms after it began", f.restore ? L"restore" : L"minimize", c.now - eventMs_);
-    }
-    const double ms = c.now - f.startMs;
-    const double flightMs = std::max(1.0, f.flightMs);
-    const double dissolveMs = std::max(1.0, f.dissolveMs);
-    const float t = float(std::clamp(ms / flightMs, 0.0, 1.0));
-    if (!f.restore && !f.restoreDue) {
-        PaintFlight(c, f, t, 1);
-        return t >= 1;
-    }
-    if (t >= 1 && !f.restoreDue) {
-        f.restoreDue = true;
-        PostMessageW(surface_.Hwnd(), WM_GENIE_RESTORE, 0, 0);
-    }
-    const float fade = 1 - GenieSmoothStep(float(flightMs + kHoldMs), float(flightMs + kHoldMs + dissolveMs), float(ms));
-    PaintFlight(c, f, 1 - t, fade);
-    return ms >= flightMs + kHoldMs + dissolveMs && !f.restore;
-}
-
-void GenieMinimize::PaintFlight(Canvas& c, const Flight& f, float t, float alpha)
-{
-    PaintGenieSoftwareFlight(c, surface_.Rect(), f.key, *f.picture, f.from, f.to, t, alpha, kRows);
 }
 
 } // namespace atrium

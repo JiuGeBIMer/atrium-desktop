@@ -19,6 +19,13 @@ namespace atrium::genie_detail {
 
 inline constexpr int kBoundsPadPx = 8;
 
+// Shared by genie_minimize.cpp and the software flights (genie_minimize_paint.cpp).
+inline constexpr UINT WM_GENIE_RESTORE = WM_APP + 0x5F;
+inline constexpr UINT_PTR kIdleTimer = 0x4752;
+inline constexpr UINT kIdleMs = 4000;
+inline constexpr double kHoldMs = 90;
+inline constexpr int kRows = 64;
+
 inline bool QueryTransitionsDisabled(HWND h, BOOL& disabled)
 {
     disabled = FALSE;

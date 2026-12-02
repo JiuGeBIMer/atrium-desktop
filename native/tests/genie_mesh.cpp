@@ -374,6 +374,26 @@ void TestGenieFlightStateMachine()
         Require(minCalls == 1 && resCalls == 1 && deadCalls == 0, "valid callbacks invoked once, invalid window skipped");
         Require(sm.DrainOnShutdown([&](HWND) { return true; }).empty(), "subsequent DrainOnShutdown is idempotent");
     }
+
+    // 6. Quick clicks (#300): a restore while the window's minimize flies turns it back from where it is; a
+    // restore while one pours out starts no second flight.
+    {
+        atrium::GenieFlightStateMachine sm({.flightMs = 400.0});
+        int resCalls = 0;
+        const uint64_t id = sm.BeginMinimize(w1, 0.0, nullptr, false);
+        sm.Tick(100.0);
+        Require(sm.TurnsBack(w1) && !sm.TurnsBack(w2), "a flying minimize can turn back");
+        Require(sm.BeginRestore(w1, 100.0, [&] { ++resCalls; }) == id && sm.Count() == 1, "the restore turns the minimize back, no second flight");
+        sm.Tick(100.0);
+        const auto turned = sm.ActiveFrames();
+        Require(turned.size() == 1 && turned[0].isRestore && turned[0].phase == atrium::GenieFlightPhase::PouringOut &&
+                    std::abs(turned[0].meshT - 0.25f) < 0.01f,
+                "it pours out from where the minimize was");
+        Require(sm.BeginRestore(w1, 150.0, [&] { ++resCalls; }) == id && sm.Count() == 1, "a second restore while pouring out starts none");
+        for (const auto& fn : sm.Tick(200.0))
+            fn();
+        Require(resCalls == 1, "the window comes up once, as the turned flight lands");
+    }
 }
 
 void TestGenieSceneEvaluation()
