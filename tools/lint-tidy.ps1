@@ -49,8 +49,11 @@ function Get-TouchedShaderHeaders([string]$Build, [System.Collections.Generic.Ha
     return ,$genHeaders
 }
 
-function Get-StaticHeaders([string]$StartFile, [string]$Root, [hashtable]$DirectCache) {
+function Get-StaticHeaders([string]$StartFile, [string]$Root, [hashtable]$DirectCache, [string[]]$ExtraIncludeDirs = @()) {
     $coreDir = Join-Path $Root 'native/core'
+    $extraPrefixes = @($ExtraIncludeDirs | Where-Object { $_ } | ForEach-Object {
+        [IO.Path]::GetFullPath($_).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    })
     $visited = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $queue = [System.Collections.Generic.Queue[string]]::new()
     $queue.Enqueue($StartFile)
@@ -62,9 +65,22 @@ function Get-StaticHeaders([string]$StartFile, [string]$Root, [hashtable]$Direct
             if (Test-Path -LiteralPath $cur -PathType Leaf) {
                 foreach ($line in [IO.File]::ReadLines($cur)) {
                     if ($line -match '^\s*#\s*include\s*[<"]([^>"]+)[>"]') {
-                        $cand = [IO.Path]::GetFullPath((Join-Path $curDir $Matches[1]))
-                        if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { $cand = [IO.Path]::GetFullPath((Join-Path $coreDir $Matches[1])) }
-                        if ((Test-Path -LiteralPath $cand -PathType Leaf) -and (Rel $cand) -match '^native/(?:core|tests)/.*\.h$') { $incs.Add($cand) }
+                        $incName = $Matches[1]
+                        $cand = [IO.Path]::GetFullPath((Join-Path $curDir $incName))
+                        if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { $cand = [IO.Path]::GetFullPath((Join-Path $coreDir $incName)) }
+                        if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) {
+                            foreach ($extraDir in $ExtraIncludeDirs) {
+                                if (-not $extraDir) { continue }
+                                $extraCand = [IO.Path]::GetFullPath((Join-Path $extraDir $incName))
+                                if (Test-Path -LiteralPath $extraCand -PathType Leaf) { $cand = $extraCand; break }
+                            }
+                        }
+                        if (Test-Path -LiteralPath $cand -PathType Leaf) {
+                            $isKnownExtra = [bool]($extraPrefixes | Where-Object {
+                                $cand.StartsWith($_, [StringComparison]::OrdinalIgnoreCase)
+                            } | Select-Object -First 1)
+                            if ($isKnownExtra -or (Rel $cand) -match '^native/(?:core|tests)/.*\.h$') { $incs.Add($cand) }
+                        }
                     }
                 }
             }
@@ -307,8 +323,9 @@ function Invoke-TidyCheck(
             $rawCmd = [string]$entry.command
             if ($rawCmd -match '^\s*(?:"([^"]+)"|(\S+))\s+(.+)$') {
                 $firstTok = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
-                if ($firstTok -match $launcherRx) {
-                    $entry.command = $Matches[3]
+                $restCmd = $Matches[3]
+                if ([regex]::IsMatch($firstTok, $launcherRx, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+                    $entry.command = $restCmd
                     $hadLauncher = $true
                 }
             }
@@ -336,8 +353,8 @@ function Invoke-TidyCheck(
     $unitHeaders = @{}
     $selectedSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $seenUnits = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $touchedGen = if ($Base -and -not $FullRun) { Get-TouchedShaderHeaders $build $touchedSet } else { $null }
     if ($ninja -and (Test-Path -LiteralPath (Join-Path $build '.ninja_deps') -PathType Leaf)) {
-        $touchedGen = if ($Base -and -not $FullRun) { Get-TouchedShaderHeaders $build $touchedSet } else { $null }
         $curUnit = $null
         foreach ($line in (Invoke-Tool $ninja @('-C', $build, '-t', 'deps')).Lines) {
             if ($line -match '^(\S.*?): #deps ') {
@@ -361,13 +378,19 @@ function Invoke-TidyCheck(
     }
     if ($seenUnits.Count -lt $units.Count) {
         $directCache = @{}
+        $shaderIncDir = Join-Path $build 'core/shaders'
         $hasHlsl = [bool]($touchedSet | Where-Object { $_ -match '^native/core/render/shaders/.*\.hlsl$' } | Select-Object -First 1)
         foreach ($u in $units) {
             if ($seenUnits.Count -gt 0 -and $seenUnits.Contains($u)) { continue }
-            $unitHeaders[$u] = Get-StaticHeaders $u $Root $directCache
+            $unitHeaders[$u] = Get-StaticHeaders $u $Root $directCache @($shaderIncDir)
             if ($Base -and -not $FullRun) {
                 $uRel = Rel $u
-                if ($touchedSet.Contains($uRel) -or ($hasHlsl -and $uRel -eq 'native/core/render/glass_renderer.cpp') -or
+                $hitGenShader = $touchedGen -and $touchedGen.Count -gt 0 -and
+                    [bool]($unitHeaders[$u] | Where-Object { $touchedGen.Contains($_) } | Select-Object -First 1)
+                $hitShaderFallback = $hasHlsl -and (-not $touchedGen -or $touchedGen.Count -eq 0) -and
+                    ($uRel -eq 'native/core/render/glass_renderer.cpp' -or $uRel -eq 'native/core/render/genie_renderer.cpp')
+                $hitShader = $hitGenShader -or $hitShaderFallback
+                if ($touchedSet.Contains($uRel) -or $hitShader -or
                     [bool]($unitHeaders[$u] | Where-Object { $touchedSet.Contains((Rel $_)) } | Select-Object -First 1)) {
                     [void]$selectedSet.Add($u)
                 }
@@ -381,7 +404,7 @@ function Invoke-TidyCheck(
     foreach ($u in $units) {
         $r = Rel $u; if ($r.StartsWith('native/')) { [void]$Analysed.Add($r.Substring(7)) }
         if ($unitHeaders.ContainsKey($u)) {
-            foreach ($h in $unitHeaders[$u]) { $hr = Rel $h; if ($hr.StartsWith('native/')) { [void]$Analysed.Add($hr.Substring(7)) } }
+            foreach ($h in $unitHeaders[$u]) { $hr = Rel $h; if ($hr -match '^native/(?:core|tests)/.*\.h$') { [void]$Analysed.Add($hr.Substring(7)) } }
         }
     }
     $clangTidy = Llvm 'clang-tidy.exe'

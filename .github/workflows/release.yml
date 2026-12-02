@@ -71,6 +71,8 @@ jobs:
   ci:
     needs: validate-tag
     uses: ./.github/workflows/build.yml
+    with:
+      force_full: true
 
   publish-draft:
     needs: [validate-tag, ci]

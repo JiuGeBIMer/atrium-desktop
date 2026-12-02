@@ -203,7 +203,7 @@ int RunRaceChild(int argc, LPWSTR* argv)
     return 0;
 }
 
-bool MaybeRunChildProcess()
+bool MaybeRunChildProcess(int& exitCodeOut)
 {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -221,12 +221,12 @@ bool MaybeRunChildProcess()
         ArgvGuard& operator=(const ArgvGuard&) = delete;
     } argvGuard(argv);
 
-    if (argc >= 7 && std::wstring_view(argv[1]) == L"--race-evt-child")
-        std::exit(RunRaceChild(argc, argv));
+    if (argc >= 7 && std::wstring_view(argv[1]) == L"--race-evt-child") {
+        exitCodeOut = RunRaceChild(argc, argv);
+        return true;
+    }
     return false;
 }
-
-[[maybe_unused]] const bool kChildDispatched = MaybeRunChildProcess();
 
 void ServeLostReplySession(const std::wstring& cmdPipe, HANDLE ev, HANDLE stop, DWORD selfPid, uint64_t gen, std::atomic_int& dropFirstHosting,
                            std::atomic_int& dropFirstBars, std::atomic_int& sawDisableHosting, std::atomic_int& sawClearBars)
@@ -907,3 +907,20 @@ TEST(DesktopAgentRacesTest, OpenExistingSkipsUntrustedBorrowedIdentity)
 }
 
 } // namespace
+
+int main(int argc, char** argv)
+{
+    int childExit = 0;
+    if (MaybeRunChildProcess(childExit))
+        return childExit;
+
+    struct MtaGuard {
+        MtaGuard() { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
+        ~MtaGuard() { winrt::uninit_apartment(); }
+        MtaGuard(const MtaGuard&) = delete;
+        MtaGuard& operator=(const MtaGuard&) = delete;
+    } mta;
+
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -3,28 +3,22 @@ name: build
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '!docs/SETTINGS-PROTOCOL.md'
-      - '*.md'
-      - '.github/ISSUE_TEMPLATE/**'
   pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - '!docs/SETTINGS-PROTOCOL.md'
-      - '*.md'
-      - '.github/ISSUE_TEMPLATE/**'
   schedule:
     - cron: '0 3 * * 1' # the whole tree, every unit, once a week
   workflow_dispatch:
   workflow_call:
+    inputs:
+      force_full:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: build-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag') }}
 
 jobs:
   changes:
@@ -32,6 +26,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       full: ${{ steps.filter.outputs.full }}
+      lint: ${{ steps.filter.outputs.lint }}
       native: ${{ steps.filter.outputs.native }}
       settings: ${{ steps.filter.outputs.settings }}
       locales: ${{ steps.filter.outputs.locales }}
@@ -43,63 +38,16 @@ jobs:
           fetch-depth: 0
       - name: Detect changed paths
         id: filter
+        shell: pwsh
         env:
           GH_EVENT: ${{ github.event_name }}
           GH_BASE_REF: ${{ github.base_ref }}
-          GH_BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          set_all_true() {
-            for out in full native settings locales tools packaging; do
-              echo "${out}=true" >> "$GITHUB_OUTPUT"
-            done
-          }
-          match_any() {
-            local pattern="$1"
-            if [[ -n "$changed" ]] && grep -qE "$pattern" <<< "$changed"; then
-              echo "true"
-            else
-              echo "false"
-            fi
-          }
-
-          if [[ "$GH_EVENT" != "pull_request" && "$GH_EVENT" != "push" ]]; then
-            set_all_true
-            exit 0
-          fi
-
-          if [[ "$GH_EVENT" == "pull_request" ]]; then
-            base="origin/${GH_BASE_REF}"
-            if ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null ||
-               ! git merge-base "${base}" HEAD >/dev/null 2>&1; then
-              echo "Base ref ${base} unavailable; falling back to full CI."
-              set_all_true
-              exit 0
-            fi
-            changed="$(git -c core.quotepath=false diff --name-only "${base}...HEAD")"
-          else
-            if [[ -z "$GH_BEFORE" || "$GH_BEFORE" =~ ^0+$ ]] ||
-               ! git rev-parse --verify --quiet "${GH_BEFORE}^{commit}" >/dev/null ||
-               ! git merge-base --is-ancestor "$GH_BEFORE" HEAD >/dev/null 2>&1; then
-              echo "Previous commit ${GH_BEFORE:-<empty>} unavailable or not an ancestor; falling back to full CI."
-              set_all_true
-              exit 0
-            fi
-            changed="$(git -c core.quotepath=false diff --name-only "${GH_BEFORE}..HEAD")"
-          fi
-
-          {
-            echo "full=$(match_any '^(\.github/workflows/(build|release)\.yml|global\.json|Directory\.[^/]+|native/CMakeLists\.txt|native/CMakePresets\.json)$')"
-            echo "native=$(match_any '^native/')"
-            echo "settings=$(match_any '^(settings/|tests/|docs/SETTINGS-PROTOCOL\.md$)')"
-            echo "locales=$(match_any '^(locales/|tests/fixtures/locales/)')"
-            echo "tools=$(match_any '^(tools/|\.clang-tidy$|\.clang-format$)')"
-            echo "packaging=$(match_any '^(tools/build\.ps1$|tools/Uninstall\.ps1$|tools/verify-package\.ps1$|tools/[Uu]pdate|tools/tests/(update|uninstall|verify-package)\.tests\.ps1$|assets/|LICENSE$)')"
-          } >> "$GITHUB_OUTPUT"
+          FORCE_FULL: ${{ inputs.force_full }}
+        run: ./tools/ci/classify-changes.ps1 -EventName $env:GH_EVENT -BaseRef $env:GH_BASE_REF -ForceFull:($env:FORCE_FULL -eq 'true') -GitHubOutput $env:GITHUB_OUTPUT
 
   lint:
     needs: changes
-    if: always() && needs.changes.result == 'success'
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.lint == 'true'
     # Visual Studio 2022 (MSVC 14.4x), as the developers': windows-latest moved to Visual Studio 18, whose
     # standard library refuses clang-tidy 19. A newer toolchain is an upgrade of its own (LLVM 20, the baseline).
     runs-on: windows-2022
@@ -177,6 +125,9 @@ jobs:
       - name: Test lint rules
         shell: pwsh
         run: ./tools/tests/lint.tests.ps1
+      - name: Test CI change classifier
+        shell: pwsh
+        run: ./tools/tests/classify-changes.tests.ps1
 
   build-and-test:
     needs: changes
@@ -186,9 +137,11 @@ jobs:
     env:
       SCCACHE_GHA_ENABLED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
-      FULL_PACKAGE: ${{ github.event_name != 'pull_request' || needs.changes.outputs.packaging == 'true' || needs.changes.outputs.full == 'true' }}
+      FULL_PACKAGE: ${{ inputs.force_full || github.event_name != 'pull_request' || needs.changes.outputs.packaging == 'true' || needs.changes.outputs.full == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           global-json-file: global.json
@@ -230,9 +183,15 @@ jobs:
       - name: Run native tests
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path test-results -Force | Out-Null
-          ctest --test-dir native/build/win-x64 -j 4 --output-on-failure --timeout 60 --output-junit test-results/release-ctest.xml
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $junitDir = Join-Path $env:GITHUB_WORKSPACE 'test-results'
+          $junitPath = Join-Path $junitDir 'release-ctest.xml'
+          New-Item -ItemType Directory -Path $junitDir -Force | Out-Null
+          ctest --test-dir native/build/win-x64 -j 4 --output-on-failure --timeout 60 --output-junit $junitPath
+          $ctestExit = $LASTEXITCODE
+          if (-not (Test-Path -LiteralPath $junitPath -PathType Leaf)) {
+            throw "Expected CTest JUnit XML at $junitPath"
+          }
+          if ($ctestExit) { exit $ctestExit }
       - name: Run settings and localization checks
         shell: pwsh
         run: |
@@ -263,7 +222,7 @@ jobs:
       - name: Write test summary
         if: always()
         shell: pwsh
-        run: ./tools/ci/write-test-summary.ps1 -Title "Release CTest & Package Checks" -JUnitPath test-results/release-ctest.xml
+        run: ./tools/ci/write-test-summary.ps1 -Title "Release CTest & Package Checks" -JUnitPath (Join-Path $env:GITHUB_WORKSPACE 'test-results/release-ctest.xml')
       - name: Upload JUnit results on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -352,9 +311,15 @@ jobs:
       - name: Run native tests under AddressSanitizer
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path test-results -Force | Out-Null
-          ctest --test-dir native/build/asan -j 4 --output-on-failure --timeout 60 --output-junit test-results/asan-ctest.xml
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $junitDir = Join-Path $env:GITHUB_WORKSPACE 'test-results'
+          $junitPath = Join-Path $junitDir 'asan-ctest.xml'
+          New-Item -ItemType Directory -Path $junitDir -Force | Out-Null
+          ctest --test-dir native/build/asan -j 4 --output-on-failure --timeout 60 --output-junit $junitPath
+          $ctestExit = $LASTEXITCODE
+          if (-not (Test-Path -LiteralPath $junitPath -PathType Leaf)) {
+            throw "Expected CTest JUnit XML at $junitPath"
+          }
+          if ($ctestExit) { exit $ctestExit }
       - name: Show sccache statistics
         if: always()
         shell: pwsh
@@ -362,7 +327,7 @@ jobs:
       - name: Write test summary
         if: always()
         shell: pwsh
-        run: ./tools/ci/write-test-summary.ps1 -Title "ASan CTest" -JUnitPath test-results/asan-ctest.xml
+        run: ./tools/ci/write-test-summary.ps1 -Title "ASan CTest" -JUnitPath (Join-Path $env:GITHUB_WORKSPACE 'test-results/asan-ctest.xml')
       - name: Upload JUnit results on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -373,7 +338,7 @@ jobs:
 
   debug:
     needs: changes
-    if: needs.changes.outputs.full == 'true' || (needs.changes.outputs.native == 'true' && github.event_name != 'pull_request')
+    if: inputs.force_full == true || needs.changes.outputs.full == 'true' || (needs.changes.outputs.native == 'true' && github.event_name != 'pull_request')
     runs-on: windows-2022
     timeout-minutes: 25
     env:
@@ -432,9 +397,15 @@ jobs:
       - name: Run native tests under Debug
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path test-results -Force | Out-Null
-          ctest --test-dir native/build/debug -j 4 --output-on-failure --timeout 60 --output-junit test-results/debug-ctest.xml
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $junitDir = Join-Path $env:GITHUB_WORKSPACE 'test-results'
+          $junitPath = Join-Path $junitDir 'debug-ctest.xml'
+          New-Item -ItemType Directory -Path $junitDir -Force | Out-Null
+          ctest --test-dir native/build/debug -j 4 --output-on-failure --timeout 60 --output-junit $junitPath
+          $ctestExit = $LASTEXITCODE
+          if (-not (Test-Path -LiteralPath $junitPath -PathType Leaf)) {
+            throw "Expected CTest JUnit XML at $junitPath"
+          }
+          if ($ctestExit) { exit $ctestExit }
       - name: Show sccache statistics
         if: always()
         shell: pwsh
@@ -442,7 +413,7 @@ jobs:
       - name: Write test summary
         if: always()
         shell: pwsh
-        run: ./tools/ci/write-test-summary.ps1 -Title "Debug CTest" -JUnitPath test-results/debug-ctest.xml
+        run: ./tools/ci/write-test-summary.ps1 -Title "Debug CTest" -JUnitPath (Join-Path $env:GITHUB_WORKSPACE 'test-results/debug-ctest.xml')
       - name: Upload JUnit results on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

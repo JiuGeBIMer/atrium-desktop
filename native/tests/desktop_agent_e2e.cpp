@@ -261,7 +261,7 @@ int RunMockCmdChild(int argc, LPWSTR* argv)
     return 0;
 }
 
-bool MaybeRunChildProcess()
+bool MaybeRunChildProcess(int& exitCodeOut)
 {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -279,8 +279,10 @@ bool MaybeRunChildProcess()
         ArgvGuard& operator=(const ArgvGuard&) = delete;
     } argvGuard(argv);
 
-    if (argc >= 9 && std::wstring_view(argv[1]) == L"--mock-cmd-child")
-        std::exit(RunMockCmdChild(argc, argv));
+    if (argc >= 9 && std::wstring_view(argv[1]) == L"--mock-cmd-child") {
+        exitCodeOut = RunMockCmdChild(argc, argv);
+        return true;
+    }
     if (argc >= 6 && std::wstring_view(argv[1]) == L"--child-agent") {
         const DWORD corePid = static_cast<DWORD>(std::wcstoul(argv[2], nullptr, 10));
         const uint64_t gen = std::wcstoull(argv[3], nullptr, 10);
@@ -288,12 +290,11 @@ bool MaybeRunChildProcess()
         opts.cmdPipeOverride = argv[4];
         opts.evtPipeOverride = argv[5];
         opts.nonce = (argc >= 7) ? argv[6] : L"";
-        std::exit(RunDesktopAgentWithOptions(corePid, gen, GetModuleHandleW(nullptr), opts));
+        exitCodeOut = RunDesktopAgentWithOptions(corePid, gen, GetModuleHandleW(nullptr), opts);
+        return true;
     }
     return false;
 }
-
-[[maybe_unused]] const bool kChildDispatched = MaybeRunChildProcess();
 
 TEST(DesktopAgentE2eTest, RealMultiProcessAgentLifecycle)
 {
@@ -903,3 +904,20 @@ TEST(DesktopAgentE2eTest, SnapshotPostFailureRetriesUntilAck)
 }
 
 } // namespace
+
+int main(int argc, char** argv)
+{
+    int childExit = 0;
+    if (MaybeRunChildProcess(childExit))
+        return childExit;
+
+    struct MtaGuard {
+        MtaGuard() { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
+        ~MtaGuard() { winrt::uninit_apartment(); }
+        MtaGuard(const MtaGuard&) = delete;
+        MtaGuard& operator=(const MtaGuard&) = delete;
+    } mta;
+
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}

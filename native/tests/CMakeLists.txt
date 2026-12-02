@@ -1,9 +1,16 @@
 include(FetchContent)
-if(NOT DEFINED ATRIUM_GTEST_URL AND DEFINED ENV{ATRIUM_GTEST_URL} AND NOT "$ENV{ATRIUM_GTEST_URL}" STREQUAL "")
-    set(ATRIUM_GTEST_URL "$ENV{ATRIUM_GTEST_URL}")
+set(_atrium_gtest_default_url "https://github.com/google/googletest/archive/refs/tags/v1.18.0.zip")
+set(_atrium_gtest_init_url "${_atrium_gtest_default_url}")
+if(DEFINED ENV{ATRIUM_GTEST_URL} AND NOT "$ENV{ATRIUM_GTEST_URL}" STREQUAL "")
+    set(_atrium_gtest_init_url "$ENV{ATRIUM_GTEST_URL}")
 endif()
-set(ATRIUM_GTEST_URL "https://github.com/google/googletest/archive/refs/tags/v1.18.0.zip" CACHE STRING "GoogleTest archive URL")
-string(REPLACE "\\" "/" _atrium_gtest_url "${ATRIUM_GTEST_URL}")
+set(ATRIUM_GTEST_URL "${_atrium_gtest_init_url}" CACHE STRING "GoogleTest archive URL")
+if(ATRIUM_GTEST_URL STREQUAL _atrium_gtest_default_url AND DEFINED ENV{ATRIUM_GTEST_URL} AND NOT "$ENV{ATRIUM_GTEST_URL}" STREQUAL "")
+    set(_atrium_gtest_url "$ENV{ATRIUM_GTEST_URL}")
+else()
+    set(_atrium_gtest_url "${ATRIUM_GTEST_URL}")
+endif()
+string(REPLACE "\\" "/" _atrium_gtest_url "${_atrium_gtest_url}")
 set(gtest_force_shared_crt OFF CACHE BOOL "" FORCE)
 set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
@@ -81,14 +88,17 @@ add_custom_command(TARGET atrium_render_tests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${render_test_fonts} $<TARGET_FILE_DIR:atrium_render_tests>/Fonts)
 gtest_discover_tests(atrium_render_tests
     DISCOVERY_MODE PRE_TEST
-    PROPERTIES LABELS "render;warp" TIMEOUT 60)
+    TEST_LIST atrium_render_tests_LIST
+    EXTRA_ARGS --development --data-dir "${CMAKE_CURRENT_BINARY_DIR}/test_data/render"
+    PROPERTIES LABELS "render" TIMEOUT 60)
 
 add_executable(display_settings_tests display_settings.cpp)
 target_link_libraries(display_settings_tests PRIVATE atrium_core_lib GTest::gtest)
 gtest_discover_tests(display_settings_tests
     DISCOVERY_MODE PRE_TEST
+    TEST_LIST display_settings_tests_LIST
     EXTRA_ARGS --development
-    PROPERTIES LABELS "unit;settings" TIMEOUT 30)
+    PROPERTIES LABELS "unit" TIMEOUT 30)
 
 add_executable(app_processes_tests app_processes.cpp)
 target_link_libraries(app_processes_tests PRIVATE atrium_core_lib GTest::gtest)
@@ -174,15 +184,15 @@ gtest_discover_tests(desktop_agent_tests
     EXTRA_ARGS --development --data-dir "${CMAKE_CURRENT_BINARY_DIR}/test_data/desktop_agent"
     PROPERTIES LABELS "integration" TIMEOUT 30 RESOURCE_LOCK desktop_shell)
 
-add_executable(desktop_agent_e2e_tests gtest_mta_env.cpp desktop_agent_e2e.cpp)
-target_link_libraries(desktop_agent_e2e_tests PRIVATE atrium_core_lib GTest::gtest_main)
+add_executable(desktop_agent_e2e_tests desktop_agent_e2e.cpp)
+target_link_libraries(desktop_agent_e2e_tests PRIVATE atrium_core_lib GTest::gtest)
 gtest_discover_tests(desktop_agent_e2e_tests
     DISCOVERY_MODE PRE_TEST
     EXTRA_ARGS --development --data-dir "${CMAKE_CURRENT_BINARY_DIR}/test_data/desktop_agent_e2e"
     PROPERTIES LABELS "integration" TIMEOUT 30 RESOURCE_LOCK desktop_shell)
 
-add_executable(desktop_agent_races_tests gtest_mta_env.cpp desktop_agent_races.cpp)
-target_link_libraries(desktop_agent_races_tests PRIVATE atrium_core_lib GTest::gtest_main)
+add_executable(desktop_agent_races_tests desktop_agent_races.cpp)
+target_link_libraries(desktop_agent_races_tests PRIVATE atrium_core_lib GTest::gtest)
 gtest_discover_tests(desktop_agent_races_tests
     DISCOVERY_MODE PRE_TEST
     EXTRA_ARGS --development --data-dir "${CMAKE_CURRENT_BINARY_DIR}/test_data/desktop_agent_races"
@@ -201,6 +211,15 @@ gtest_discover_tests(desktop_agent_sched_tests
     DISCOVERY_MODE PRE_TEST
     EXTRA_ARGS --development --data-dir "${CMAKE_CURRENT_BINARY_DIR}/test_data/desktop_agent_sched"
     PROPERTIES LABELS "integration" TIMEOUT 30 RESOURCE_LOCK desktop_shell)
+
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/atrium_extra_labels.cmake"
+    "if(atrium_render_tests_LIST)\n"
+    "    set_tests_properties(\${atrium_render_tests_LIST} PROPERTIES LABELS \"render;warp\")\n"
+    "endif()\n"
+    "if(display_settings_tests_LIST)\n"
+    "    set_tests_properties(\${display_settings_tests_LIST} PROPERTIES LABELS \"unit;settings\")\n"
+    "endif()\n")
+set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${CMAKE_CURRENT_BINARY_DIR}/atrium_extra_labels.cmake")
 
 # Manual, read-only by default. Explicit --click uses the actual TrayModel worker.
 add_executable(tray_notify_probe tray_notify_probe.cpp)

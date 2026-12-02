@@ -457,6 +457,61 @@ try {
     $psNestedComments = "`$s = `"head `$(`$x`n" + (@(1..1501 | ForEach-Object { "# nested comment $_" }) -join "`n") + "`n)`""
     Write-RepoFile $r 'tools/nested_comments.ps1' $psNestedComments $true
     Invoke-LintCase $r @() 0 @('^lint: clean$')
+
+    # 10. sccache stripping preserves command flags (/D, /I) and clean-runner shader tidy selects genie_renderer.cpp
+    $r = New-FixtureRepo 'sccache-tidy'
+    $incDir = (Join-Path $r 'native/core/inc').Replace('\', '/')
+    $unitAbs = (Join-Path $r 'native/core/unit.cpp').Replace('\', '/')
+    $sccacheDir = Join-Path $r 'native/build/sccache'
+    $null = New-Item -ItemType Directory -Path $sccacheDir -Force
+    Write-RepoFile $r 'native/core/inc/extra_flag.h' "$hdr`ninline int ExtraFlag() { return REQUIRE_LAUNCHER_TAIL; }"
+    Write-RepoFile $r 'native/core/unit.cpp' ("#include `"extra_flag.h`"`n#ifndef REQUIRE_LAUNCHER_TAIL`n#error missing /D`n#endif`n" +
+        'int wmain() { return ExtraFlag(); }')
+    $ccJson = ConvertTo-Json @(
+        [ordered]@{
+            directory = $sccacheDir.Replace('\', '/')
+            command   = "sccache cl.exe /nologo /TP /std:c++20 /DREQUIRE_LAUNCHER_TAIL=1 `"/I$incDir`" /c `"$unitAbs`""
+            file      = $unitAbs
+            output    = 'unit.cpp.obj'
+        }
+    )
+    Write-RepoFile $r 'native/build/sccache/compile_commands.json' $ccJson
+    Invoke-LintCase $r @('-Tidy', '-BuildDir', 'native/build/sccache') 0 @('^lint: clean$')
+    Write-RepoFile $r 'native/core/unit.cpp' ("#include `"extra_flag.h`"`nint wmain()`n{`n    int v = ExtraFlag();`n" +
+        "    char* q = (char*)&v;`n    return q != nullptr ? v : 0;`n}")
+    Invoke-LintCase $r @('-Tidy', '-BuildDir', 'native/build/sccache') 1 @('unit\.cpp:\d+: cppcoreguidelines-pro-type-cstyle-cast:')
+
+    $r = New-FixtureRepo 'shader-tidy'
+    $noDepsDir = Join-Path $r 'native/build/no-deps'
+    $shaderOutDir = Join-Path $noDepsDir 'core/shaders'
+    $glassAbs = (Join-Path $r 'native/core/render/glass_renderer.cpp').Replace('\', '/')
+    $genieAbs = (Join-Path $r 'native/core/render/genie_renderer.cpp').Replace('\', '/')
+    Write-RepoFile $r 'native/core/render/shaders/genie.hlsl' 'float4 PS() : SV_Target { return 0; }'
+    Write-RepoFile $r 'native/core/render/glass_renderer.cpp' 'int GlassFn() { return 1; }'
+    Write-RepoFile $r 'native/core/render/genie_renderer.cpp' ("#include `"genie_vs.h`"`nint GenieFn(int v)`n{`n" +
+        "    char* q = (char*)&v;`n    return q != nullptr ? v : 0;`n}`nint wmain() { return GenieFn(1); }")
+    Invoke-Git $r @('add', '-A'); Invoke-Git $r @('commit', '-q', '-m', 'shader-base')
+    Write-RepoFile $r 'native/core/render/shaders/genie.hlsl' 'float4 PS() : SV_Target { return 1; }'
+    $null = New-Item -ItemType Directory -Path $shaderOutDir -Force
+    Write-RepoFile $r 'native/build/no-deps/core/shaders/genie_vs.h' "$hdr`ninline int GenieShaderStub() { return 1; }"
+    Write-RepoFile $r 'native/build/no-deps/build.ninja' "build core\shaders\genie_vs.h: CUSTOM_COMMAND ../../core/render/shaders/genie.hlsl"
+    $shaderCc = ConvertTo-Json @(
+        [ordered]@{
+            directory = $noDepsDir.Replace('\', '/')
+            command   = "cl.exe /nologo /TP /std:c++20 `"/I$($shaderOutDir.Replace('\', '/'))`" /c `"$glassAbs`""
+            file      = $glassAbs
+            output    = 'glass.cpp.obj'
+        },
+        [ordered]@{
+            directory = $noDepsDir.Replace('\', '/')
+            command   = "cl.exe /nologo /TP /std:c++20 `"/I$($shaderOutDir.Replace('\', '/'))`" /c `"$genieAbs`""
+            file      = $genieAbs
+            output    = 'genie.cpp.obj'
+        }
+    )
+    Write-RepoFile $r 'native/build/no-deps/compile_commands.json' $shaderCc
+    Invoke-LintCase $r @('-Tidy', '-Base', 'HEAD', '-BuildDir', 'native/build/no-deps') 1 @('genie_renderer\.cpp:\d+: cppcoreguidelines-pro-type-cstyle-cast:')
+
     Write-Host "Lint regressions passed ($($script:caseCount) cases)."
 } finally {
     $resolved = [IO.Path]::GetFullPath($fixtureRoot)

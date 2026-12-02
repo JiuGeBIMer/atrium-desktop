@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 using namespace atrium;
 
@@ -19,7 +20,8 @@ void CheckFrameBounds(const ImeBubbleModel::Frame& f, bool checkLobes)
     const float rad = ImeBubbleModel::kRadius * f.scale;
     EXPECT_TRUE(std::isfinite(f.cx) && std::isfinite(f.cy) && std::isfinite(f.scale) && std::isfinite(f.opacity)) << "frame values are finite";
     EXPECT_TRUE(f.cy - rad >= 0 && f.cy + rad <= ImeBubbleModel::kH) << "the skin stays in the window";
-    EXPECT_LE(f.lobeCount, ImeBubbleModel::kMaxFrameLobes) << "a frame carries no more than it can draw";
+    ASSERT_GE(f.lobeCount, 0) << "lobeCount is non-negative";
+    ASSERT_LE(f.lobeCount, static_cast<int>(std::size(f.lobes))) << "a frame carries no more than it can draw";
     if (checkLobes) {
         for (int i = 0; i < f.lobeCount; ++i) {
             const auto& lobe = f.lobes[i];
@@ -31,6 +33,8 @@ void CheckFrameBounds(const ImeBubbleModel::Frame& f, bool checkLobes)
             }
         }
     }
+    ASSERT_GE(f.beadCount, 0) << "beadCount is non-negative";
+    ASSERT_LE(f.beadCount, static_cast<int>(std::size(f.beads))) << "beadCount stays within the beads array";
     for (int i = 0; i < f.beadCount; ++i) {
         const auto& bead = f.beads[i];
         EXPECT_TRUE(std::isfinite(bead.x) && std::isfinite(bead.y) && std::isfinite(bead.r) && bead.r >= 0) << "every bead is valid";
@@ -75,12 +79,16 @@ TEST(ImeBubbleTest, LifecyclePopTearsSkinIntoFoamAndMist)
     ImeBubbleModel bubble;
     bubble.Begin(1000);
     const auto burst = bubble.Step(1000 + ImeBubbleModel::kPopAt + ImeBubbleModel::kSwellMs + 10);
+    ASSERT_GE(burst.beadCount, 0) << "burst beadCount is non-negative";
+    ASSERT_LE(burst.beadCount, static_cast<int>(std::size(burst.beads))) << "burst beadCount stays within the beads array";
     EXPECT_TRUE(burst.beadCount >= ImeBubbleModel::kMinBeads && burst.beadCount <= ImeBubbleModel::kMaxBeads) << "every pop has its own number of drops";
     EXPECT_TRUE(burst.foamCount >= 5 && burst.foamCount < burst.beadCount) << "drops lead, mist follows";
     EXPECT_TRUE(burst.beadOpacity > 0.9f && burst.opacity < 1 && burst.opacity > 0 && burst.scale > 1.15f) << "skin leaves as foam starts";
     for (int i = 0; i < burst.beadCount; ++i)
         EXPECT_GT(burst.beads[i].r, 0.f) << "every drop of the foam is a real one";
     const auto flying = bubble.Step(1000 + ImeBubbleModel::kPopAt + ImeBubbleModel::kSwellMs + 40);
+    ASSERT_GE(flying.beadCount, 0) << "flying beadCount is non-negative";
+    ASSERT_LE(flying.beadCount, static_cast<int>(std::size(flying.beads))) << "flying beadCount stays within the beads array";
     const float by = ImeBubbleModel::kCyRest - ImeBubbleModel::kFloatRise;
     int above = 0;
     for (int i = 0; i < flying.beadCount; ++i)
@@ -95,6 +103,10 @@ TEST(ImeBubbleTest, LifecycleEveryPopHasOwnPattern)
     second.Begin(3100);
     const auto a = first.Step(1000 + ImeBubbleModel::kPopAt + ImeBubbleModel::kSwellMs + 60);
     const auto b = second.Step(3100 + ImeBubbleModel::kPopAt + ImeBubbleModel::kSwellMs + 60);
+    ASSERT_GE(a.beadCount, 0) << "first pop beadCount is non-negative";
+    ASSERT_LE(a.beadCount, static_cast<int>(std::size(a.beads))) << "first pop beadCount stays within the beads array";
+    ASSERT_GE(b.beadCount, 0) << "second pop beadCount is non-negative";
+    ASSERT_LE(b.beadCount, static_cast<int>(std::size(b.beads))) << "second pop beadCount stays within the beads array";
     bool same = a.beadCount == b.beadCount && a.foamCount == b.foamCount;
     for (int i = 0; same && i < a.beadCount; ++i)
         same = std::abs(a.beads[i].x - b.beads[i].x) < 0.5f && std::abs(a.beads[i].y - b.beads[i].y) < 0.5f;
@@ -157,7 +169,10 @@ TEST(ImeBubbleTest, DeterminismLateFrameMatchesPunctual)
         slow.Step(static_cast<double>(t));
     const auto a = slow.Step(static_cast<double>(kAt));
     const auto b = jumped.Step(static_cast<double>(kAt));
-    EXPECT_TRUE(std::abs(a.cy - b.cy) < 0.01f && std::abs(a.scale - b.scale) < 0.01f && std::abs(a.opacity - b.opacity) < 0.01f && a.beadCount == b.beadCount)
+    ASSERT_EQ(a.beadCount, b.beadCount) << "the frame is a pure function of time (beadCount)";
+    ASSERT_GE(a.beadCount, 0) << "beadCount is non-negative";
+    ASSERT_LE(a.beadCount, static_cast<int>(std::size(a.beads))) << "beadCount stays within the beads array";
+    EXPECT_TRUE(std::abs(a.cy - b.cy) < 0.01f && std::abs(a.scale - b.scale) < 0.01f && std::abs(a.opacity - b.opacity) < 0.01f)
         << "the frame is a pure function of time";
     for (int i = 0; i < a.beadCount; ++i) {
         EXPECT_TRUE(std::abs(a.beads[i].x - b.beads[i].x) < 0.01f && std::abs(a.beads[i].y - b.beads[i].y) < 0.01f)
@@ -185,7 +200,10 @@ TEST(ImeBubbleTest, DeterminismLateFrameMatchesPunctualMidMerge)
                     std::abs(a.lobes[i].r - b.lobes[i].r) < 0.01f && std::abs(a.lobes[i].u - b.lobes[i].u) < 0.0001f)
             << "each rising newcomer is the same";
     }
-    EXPECT_TRUE(std::abs(a.grow - b.grow) < 0.01f && std::abs(a.wob - b.wob) < 0.01f && std::abs(a.scale - b.scale) < 0.01f && a.beadCount == b.beadCount)
+    ASSERT_EQ(a.beadCount, b.beadCount) << "drop count matches";
+    ASSERT_GE(a.beadCount, 0) << "beadCount is non-negative";
+    ASSERT_LE(a.beadCount, static_cast<int>(std::size(a.beads))) << "beadCount stays within the beads array";
+    EXPECT_TRUE(std::abs(a.grow - b.grow) < 0.01f && std::abs(a.wob - b.wob) < 0.01f && std::abs(a.scale - b.scale) < 0.01f)
         << "size, wobble and drops are the same";
     for (int i = 0; i < a.beadCount; ++i) {
         EXPECT_TRUE(std::abs(a.beads[i].x - b.beads[i].x) < 0.01f && std::abs(a.beads[i].y - b.beads[i].y) < 0.01f) << "any drawn drops are the same";
@@ -673,6 +691,7 @@ TEST(ImeBubbleTest, FoamThinsAwayWithLastSparkle)
     const double burstAt = 1000 + ImeBubbleModel::kPopAt + ImeBubbleModel::kSwellMs;
     const int n = bubble.Step(burstAt + 4).beadCount;
     ASSERT_GE(n, ImeBubbleModel::kMinBeads) << "the burst has its foam";
+    ASSERT_LE(n, ImeBubbleModel::kMaxBeads) << "beadCount stays within the beads array";
     float prev[ImeBubbleModel::kMaxBeads]{};
     float lastAlive[ImeBubbleModel::kMaxBeads]{};
     float peak[ImeBubbleModel::kMaxBeads]{};
@@ -681,6 +700,8 @@ TEST(ImeBubbleTest, FoamThinsAwayWithLastSparkle)
         const auto f = bubble.Step(burstAt + ms);
         if (!f.active)
             break;
+        ASSERT_GE(f.beadCount, n) << "burst preserves beadCount while thinning";
+        ASSERT_LE(f.beadCount, static_cast<int>(std::size(f.beads))) << "beadCount stays within the beads array";
         for (int i = 0; i < n; ++i) {
             const auto& bead = f.beads[i];
             EXPECT_LE(bead.r, (prev[i] < 0 ? 1e9f : prev[i] + 0.001f)) << "a drop only ever thins";
@@ -739,10 +760,13 @@ TEST(ImeBubbleTest, FullerSwarmFliesFurther)
         const auto burst = bubble.Step(bubble.PopAt() + ImeBubbleModel::kSwellMs + 40);
         const float bx = ImeBubbleModel::kCx;
         const float by = ImeBubbleModel::kCyRest - ImeBubbleModel::kFloatRise;
+        EXPECT_GE(burst.beadCount, 0) << "beadCount is non-negative";
+        EXPECT_LE(burst.beadCount, static_cast<int>(std::size(burst.beads))) << "beadCount stays within the beads array";
+        const int count = std::clamp(burst.beadCount, 0, static_cast<int>(std::size(burst.beads)));
         double sum = 0;
-        for (int i = 0; i < burst.beadCount; ++i)
+        for (int i = 0; i < count; ++i)
             sum += std::hypot(static_cast<double>(burst.beads[i].x - bx), static_cast<double>(burst.beads[i].y - by));
-        return burst.beadCount > 0 ? sum / burst.beadCount : 0.0;
+        return count > 0 ? sum / count : 0.0;
     };
     ImeBubbleModel lone;
     lone.Begin(1000);
