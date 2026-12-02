@@ -90,6 +90,7 @@ void ApplyNotificationSources(const Settings& s, bool badgesChanged)
     if (g_app.wechat) {
         g_app.wechat->SetBlockOfficial(s.wechatBlockOfficial);
         g_app.wechat->SetPostCards(s.notifyWeChat);
+        g_app.wechat->SetReadDb(s.wechatReadDb);
     }
     if (badgesChanged && g_app.tasks && g_app.bar) {
         const std::vector<TaskItem> items = BarItems();

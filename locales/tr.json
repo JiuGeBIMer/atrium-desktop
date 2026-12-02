@@ -1140,6 +1140,9 @@
   "Choose apps Stage Manager leaves alone": "Sahne Yöneticisi'nin dokunmayacağı uygulamaları seçin",
   "At the left, where macOS has its Apple menu: a click opens these settings.": "Solda, macOS'taki Apple menüsünün yerinde: tıklamak bu ayarları açar.",
   "Opens Windows' Settings.": "Windows Ayarları'nı açar.",
-  "Opens File Explorer.": "Dosya Gezgini'ni açar."
+  "Opens File Explorer.": "Dosya Gezgini'ni açar.",
+  "Read WeChat local database (experimental)": "WeChat yerel veritabanını oku (deneysel)",
+  "Read WeChat local database": "WeChat yerel veritabanını oku",
+  "Reads WeChat 4.x's local encrypted session and contact databases in memory (read-only) for chat names and message previews, including on WeChat 4.2.1.11+ or when closed to the tray. Decrypted data never touches disk. Off by default.": "Sohbet adları ve ileti önizlemeleri için WeChat 4.x yerel şifreli oturum ve kişi veritabanlarını bellekte (salt okunur) çözer; WeChat 4.2.1.11+ ve tepsiye kapatıldığında da çalışır. Çözülen veriler diske yazılmaz. Varsayılan olarak kapalıdır."
  }
 }

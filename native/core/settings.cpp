@@ -109,6 +109,7 @@ void ReadModuleSettingsJson(const json::JsonObject& o, Settings& s)
         flag(L"notifyListener", s.notifyListener);
     flag(L"notifyWeChat", s.notifyWeChat);
     flag(L"wechatBlockOfficial", s.wechatBlockOfficial);
+    flag(L"wechatReadDb", s.wechatReadDb);
     flag(L"notifyFeishu", s.notifyFeishu);
     flag(L"notifyQQ", s.notifyQQ);
     flag(L"notifyWeCom", s.notifyWeCom);
@@ -409,6 +410,7 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     flag(L"notifyListener", s.notifyListener);
     flag(L"notifyWeChat", s.notifyWeChat);
     flag(L"wechatBlockOfficial", s.wechatBlockOfficial);
+    flag(L"wechatReadDb", s.wechatReadDb);
     flag(L"notifyFeishu", s.notifyFeishu);
     flag(L"notifyQQ", s.notifyQQ);
     flag(L"notifyWeCom", s.notifyWeCom);

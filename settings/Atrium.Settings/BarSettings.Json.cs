@@ -86,6 +86,7 @@ internal sealed partial class BarSettings
             ["notifyListener"] = NotifyListener,
             ["notifyWeChat"] = NotifyWeChat,
             ["wechatBlockOfficial"] = WeChatBlockOfficial,
+            ["wechatReadDb"] = WeChatReadDb,
             ["notifyFeishu"] = NotifyFeishu,
             ["notifyQQ"] = NotifyQQ,
             ["notifyWeCom"] = NotifyWeCom,
@@ -236,6 +237,7 @@ internal sealed partial class BarSettings
         s.NotifyListener = v1 ? f.NotifyListener : Flag("notifyListener", f.NotifyListener);
         s.NotifyWeChat = Flag("notifyWeChat", f.NotifyWeChat);
         s.WeChatBlockOfficial = Flag("wechatBlockOfficial", f.WeChatBlockOfficial);
+        s.WeChatReadDb = Flag("wechatReadDb", f.WeChatReadDb);
         s.NotifyFeishu = Flag("notifyFeishu", f.NotifyFeishu);
         s.NotifyQQ = Flag("notifyQQ", f.NotifyQQ);
         s.NotifyWeCom = Flag("notifyWeCom", f.NotifyWeCom);

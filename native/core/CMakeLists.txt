@@ -97,6 +97,7 @@ add_library(atrium_core_lib STATIC
     shell/jump_list.cpp
     shell/folder_stacks.cpp
     shell/wechat_source.cpp
+    shell/wechat_db.cpp
     shell/feishu_source.cpp
     ui/surface.cpp
     ui/popup_theme.cpp
@@ -172,7 +173,7 @@ endif()
 target_link_libraries(atrium_core_lib PUBLIC
     windowsapp d3d11 dxgi dxguid dcomp d2d1 dwrite shcore user32 gdi32 shell32 ole32
     dwmapi version propsys shlwapi oleaut32 uuid imm32 powrprof wlanapi windowscodecs winhttp setupapi taskschd
-    iphlpapi advapi32 comctl32 icu wbemuuid secur32 winsqlite3)
+    iphlpapi advapi32 comctl32 icu wbemuuid secur32 winsqlite3 bcrypt)
 
 add_executable(atrium_core WIN32 main.cpp app_launch.cpp app_runtime.cpp app_bars.cpp app_handlers.cpp core.rc core.manifest)
 # build/win-x64/<Config>/Atrium.exe

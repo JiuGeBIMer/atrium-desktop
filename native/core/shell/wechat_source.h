@@ -121,6 +121,11 @@ public:
             SetEvent(wake_);
     }
     void SetPostCards(bool on) { postCards_ = on; }
+    void SetReadDb(bool on)
+    {
+        if (readDb_.exchange(on) != on && wake_)
+            SetEvent(wake_);
+    }
     void OpenChat(const std::wstring& chat, DWORD pid = 0);
 
 private:
@@ -129,6 +134,9 @@ private:
     void Run();
     void PublishStatus(std::set<DWORD> activeReading, int totalUnread);
     void HandlePendingOpen(IUIAutomation* uia, IUIAutomationCondition* cells, LoopState& loop);
+    void PublishInstanceRows(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy, const std::vector<std::pair<std::wstring, WeChatRow>>& rows,
+                             int nextState);
+    bool PollInstanceDb(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy);
     bool PollInstance(IUIAutomation* uia, IUIAutomationCondition* cells, WeChatInstance& inst, LoopState& loop, DWORD& nextWaitMs);
     DWORD StepInstances(IUIAutomation* uia, IUIAutomationCondition* cells, IUIAutomationCacheRequest* cache, LoopState& loop, ULONGLONG tick);
     HWND notify_;
@@ -138,6 +146,7 @@ private:
     std::atomic<bool> reading_{false};
     std::atomic<bool> blockOfficial_{false};
     std::atomic<bool> postCards_{true};
+    std::atomic<bool> readDb_{false};
     std::atomic<int> unread_{0};
     std::atomic<bool> wakePending_{false};
     std::atomic<ULONGLONG> lastFlash_{0}; // GetTickCount64 of WeChat's last flash (Wake)

@@ -309,6 +309,14 @@
                                     </ListView.ItemTemplate>
                                 </ListView>
                             </Border>
+                            <Border Style="{StaticResource GroupStyle}" Margin="0,10,0,0">
+                                <local:ToggleTile x:Name="WeChatReadDbSwitch"
+                                                  Title="Read WeChat local database (experimental)"
+                                                  SwitchName="Read WeChat local database"
+                                                  Toggled="OnWeChatReadDbToggled"
+                                                  Flat="True"
+                                                  Note="Reads WeChat 4.x's local encrypted session and contact databases in memory (read-only) for chat names and message previews, including on WeChat 4.2.1.11+ or when closed to the tray. Decrypted data never touches disk. Off by default." />
+                            </Border>
                         </StackPanel>
                     </StackPanel>
 

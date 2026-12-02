@@ -118,6 +118,7 @@ internal sealed partial class BarSettings
     public bool NotifyFeishu { get; set; } = true;     // Feishu messages as Atrium cards (its own popup, read only)
     public bool NotifyWeChat { get; set; } = true;     // WeChat messages as Atrium cards (its chat list, read only)
     public bool WeChatBlockOfficial { get; set; }       // ... but none for its official accounts (公众号, 订阅号, 服务号)
+    public bool WeChatReadDb { get; set; }              // opt-in: read WeChat 4.x's local encrypted DB in memory (off by default)
     public bool NotifyQQ { get; set; } = true;         // QQ's messages (its Windows notifications)
     public bool NotifyWeCom { get; set; } = true;      // WeCom's messages (a card when it flashes for one)
     public bool NotifyDingTalk { get; set; } = true;   // DingTalk's messages (likewise)
@@ -234,7 +235,7 @@ internal sealed partial class BarSettings
         NotifyHideBody == o.NotifyHideBody && NotifyFullscreen == o.NotifyFullscreen &&
         ImeStatus == o.ImeStatus && ImeBubble == o.ImeBubble &&
         NotifyListener == o.NotifyListener && NotifyWeChat == o.NotifyWeChat &&
-        WeChatBlockOfficial == o.WeChatBlockOfficial && NotifyFeishu == o.NotifyFeishu &&
+        WeChatBlockOfficial == o.WeChatBlockOfficial && WeChatReadDb == o.WeChatReadDb && NotifyFeishu == o.NotifyFeishu &&
         NotifyQQ == o.NotifyQQ && NotifyWeCom == o.NotifyWeCom && NotifyDingTalk == o.NotifyDingTalk &&
         AttentionLight == o.AttentionLight && AttentionBounce == o.AttentionBounce && BarBadges == o.BarBadges && Bar == o.Bar && Widgets == o.Widgets &&
         WidgetsOnRight == o.WidgetsOnRight && WidgetBackdrop == o.WidgetBackdrop && StageManager == o.StageManager && StageOnRight == o.StageOnRight &&

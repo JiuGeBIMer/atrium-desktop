@@ -181,11 +181,21 @@ public sealed partial class MainWindow
     {
         _notifyDurationTile?.SetValue(CurrentSettings.NotifyAlways ? 31 : CurrentSettings.NotifyTimeout);
         foreach (var vm in _sources) vm.Refresh();
+        WeChatReadDbSwitch.IsOn = CurrentSettings.WeChatReadDb;
+        WeChatReadDbSwitch.IsEnabled = CurrentSettings.NotifyWeChat || CurrentSettings.BarBadges;
     }
 
     internal void SourceChanged()
     {
         if (_loading) return;
+        WeChatReadDbSwitch.IsEnabled = CurrentSettings.NotifyWeChat || CurrentSettings.BarBadges;
+        Changed();
+    }
+
+    private void OnWeChatReadDbToggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        CurrentSettings.WeChatReadDb = WeChatReadDbSwitch.IsOn;
         Changed();
     }
 

@@ -115,6 +115,12 @@ Require(!dragMergeOff.StageDragMerge && !BarSettings.FromJson(dragMergeOff.ToJso
         !BarSettings.FromJson(JsonNode.Parse("""{"stageDragMerge":"bad"}""")!.AsObject(), dragMergeOff).StageDragMerge &&
         !new BarSettings().SameAs(dragMergeOff),
     "Turning Stage Manager drag merge off must survive round trips, partial updates, malformed values and mark settings dirty.");
+var wechatDbOn = BarSettings.FromJson(JsonNode.Parse("""{"wechatReadDb":true}""")!.AsObject(), new());
+Require(!new BarSettings().WeChatReadDb && !BarSettings.FromJson([], new()).WeChatReadDb && wechatDbOn.WeChatReadDb &&
+        BarSettings.FromJson(wechatDbOn.ToJson(), new()).WeChatReadDb && !new BarSettings().SameAs(wechatDbOn) &&
+        BarSettings.FromJson([], wechatDbOn).WeChatReadDb &&
+        BarSettings.FromJson(JsonNode.Parse("""{"wechatReadDb":"bad"}""")!.AsObject(), wechatDbOn).WeChatReadDb,
+    "WeChatReadDb defaults off, survives round trips, partial updates, malformed values, and marks settings dirty.");
 var excludedDefault = new BarSettings();
 Require(excludedDefault.StageExcluded.SequenceEqual(BarSettings.StageExcludedDefaults) &&
         excludedDefault.StageExcluded.Contains("snippingtool.exe") && excludedDefault.StageExcluded.Contains("microsoft.screensketch_") &&

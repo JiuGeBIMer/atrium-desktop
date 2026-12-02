@@ -500,6 +500,7 @@ public sealed partial class MainWindow : Window, IDisposable
         s.AttentionLight = AttentionLightSwitch.IsOn;
         s.AttentionBounce = AttentionBounceSwitch.IsOn;
         s.BarBadges = BarBadgesSwitch.IsOn;
+        WeChatReadDbSwitch.IsEnabled = s.NotifyWeChat || s.BarBadges;
     });
 
     private void OnHoverRiseToggled(object sender, RoutedEventArgs e)

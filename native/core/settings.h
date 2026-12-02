@@ -126,6 +126,7 @@ struct Settings {
     bool notifyFeishu = true;        // Feishu messages as Atrium cards (its own popup, read through UI Automation)
     bool notifyWeChat = true;        // WeChat messages as Atrium cards (its chat list, read through UI Automation)
     bool wechatBlockOfficial = false; // ... but none for its official accounts (公众号, 订阅号, 服务号)
+    bool wechatReadDb = false;        // opt-in: read WeChat 4.x's local encrypted session/contact DB in memory
     bool notifyQQ = true;            // QQ's messages (its Windows notifications; a flash without one: a plain card)
     bool notifyWeCom = true;         // WeCom's messages (a flash of its window or tray icon: a plain card)
     bool notifyDingTalk = true;      // DingTalk's messages (likewise)

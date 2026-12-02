@@ -1140,6 +1140,9 @@
   "Choose apps Stage Manager leaves alone": "Выберите приложения, которые Stage Manager не трогает",
   "At the left, where macOS has its Apple menu: a click opens these settings.": "Слева, где в macOS меню Apple: щелчок открывает эти настройки.",
   "Opens Windows' Settings.": "Открывает параметры Windows.",
-  "Opens File Explorer.": "Открывает проводник."
+  "Opens File Explorer.": "Открывает проводник.",
+  "Read WeChat local database (experimental)": "Чтение локальной базы WeChat (экспериментально)",
+  "Read WeChat local database": "Чтение локальной базы WeChat",
+  "Reads WeChat 4.x's local encrypted session and contact databases in memory (read-only) for chat names and message previews, including on WeChat 4.2.1.11+ or when closed to the tray. Decrypted data never touches disk. Off by default.": "Расшифровывает локальные базы сессий и контактов WeChat 4.x в памяти (только чтение) для имён чатов и текста сообщений, включая WeChat 4.2.1.11+ и сворачивание в трей. Расшифрованные данные не записываются на диск. По умолчанию выключено."
  }
 }

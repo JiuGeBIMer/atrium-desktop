@@ -2,10 +2,15 @@
 #include "shell/messengers.h"
 #include "shell/notification_listener.h"
 #include "shell/tray_model.h"
+#include "shell/wechat_db.h"
 #include "shell/wechat_source.h"
 #include "ui/notification_layout.h"
 
+#include <bcrypt.h>
+
+#include <cstring>
 #include <iostream>
+#include <vector>
 
 using namespace atrium;
 
@@ -440,6 +445,131 @@ void CheckNoticeSourceGate()
             "atrium notices follow bar visibility");
 }
 
+void CheckWeChatDbHelpers()
+{
+    auto require = [](bool condition, const char* message) {
+        if (!condition) {
+            std::cerr << message << '\n';
+            g_failed = true;
+        }
+    };
+
+    require(ExtractPathFromWeChatConfig("\xEF\xBB\xBF"
+                                        "D:\\Download App\\Tencent\r\n") == L"D:\\Download App\\Tencent",
+            "config path with spaces and BOM preserved");
+    require(ExtractPathFromWeChatConfig(R"({"dataDir":"D:\\Custom Path\\xwechat"})") == L"D:\\Custom Path\\xwechat", "JSON dataDir unescaped");
+    require(ExtractPathFromWeChatConfig("D:\\\n") == L"D:\\", "drive root keeps trailing backslash");
+    require(ExtractPathFromWeChatConfig("   \0\r\n").empty(), "blank config yields empty");
+
+    const std::string goodHex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    const std::string saltHex = "fedcba9876543210fedcba9876543210";
+    const auto cands96 = ExtractHexKeyCandidates("PRAGMA key = \"x'" + goodHex + saltHex + "'\";");
+    require(cands96.size() == 1 && cands96[0].hasExplicitSalt && cands96[0].key[0] == 0x00 && cands96[0].key[1] == 0x01 && cands96[0].explicitSalt[0] == 0xFE,
+            "96-hex SQLCipher key+salt extracted");
+    require(ExtractHexKeyCandidates("x'" + std::string(64, '0') + "'").empty(), "all-zero key rejected");
+
+    std::array<uint8_t, 32> key{};
+    for (size_t i = 0; i < key.size(); ++i)
+        key[i] = static_cast<uint8_t>((i * 17 + 5) & 0xFF);
+
+    auto makeEncryptedPage = [&](size_t pgno, const std::vector<uint8_t>& plainPage, uint8_t saltByte, bool corruptHmac) {
+        std::vector<uint8_t> out(kWeChatDbPageSize, 0);
+        for (size_t i = 0; i < 16; ++i)
+            out[pgno == 1 ? i : kWeChatDbPageSize - kWeChatDbReserveSize + i] = static_cast<uint8_t>(saltByte + i);
+        for (size_t i = 0; i < 16; ++i)
+            out[kWeChatDbPageSize - kWeChatDbReserveSize + i] = static_cast<uint8_t>(0xA0 + i);
+        std::vector<uint8_t> iv(out.begin() + (kWeChatDbPageSize - kWeChatDbReserveSize), out.begin() + (kWeChatDbPageSize - kWeChatDbReserveSize + 16));
+
+        BCRYPT_ALG_HANDLE aesAlg = nullptr;
+        BCRYPT_KEY_HANDLE aesKey = nullptr;
+        BCryptOpenAlgorithmProvider(&aesAlg, BCRYPT_AES_ALGORITHM, nullptr, 0);
+        BCryptSetProperty(aesAlg, BCRYPT_CHAINING_MODE, reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(BCRYPT_CHAIN_MODE_CBC)), sizeof(BCRYPT_CHAIN_MODE_CBC),
+                          0);
+        BCryptGenerateSymmetricKey(aesAlg, &aesKey, nullptr, 0, key.data(), 32, 0);
+        const size_t start = pgno == 1 ? 16 : 0;
+        const ULONG len = static_cast<ULONG>(kWeChatDbPageSize - kWeChatDbReserveSize - start);
+        ULONG written = 0;
+        BCryptEncrypt(aesKey, const_cast<PUCHAR>(plainPage.data() + start), len, nullptr, iv.data(), 16, out.data() + start, len, &written, 0);
+        BCryptDestroyKey(aesKey);
+        BCryptCloseAlgorithmProvider(aesAlg, 0);
+
+        if (pgno == 1) {
+            std::array<uint8_t, 16> macSalt{};
+            for (size_t i = 0; i < 16; ++i)
+                macSalt[i] = static_cast<uint8_t>(out[i] ^ 0x3A);
+            std::array<uint8_t, 32> macKey{};
+            BCRYPT_ALG_HANDLE hmacAlg = nullptr;
+            BCRYPT_HASH_HANDLE hash = nullptr;
+            BCryptOpenAlgorithmProvider(&hmacAlg, BCRYPT_SHA512_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG);
+            BCryptDeriveKeyPBKDF2(hmacAlg, key.data(), 32, macSalt.data(), 16, 2, macKey.data(), 32, 0);
+            BCryptCreateHash(hmacAlg, &hash, nullptr, 0, macKey.data(), 32, 0);
+            const uint8_t pgLe[4] = {1, 0, 0, 0};
+            BCryptHashData(hash, out.data() + 16, static_cast<ULONG>(kWeChatDbPageSize - kWeChatDbReserveSize), 0);
+            BCryptHashData(hash, const_cast<PUCHAR>(pgLe), 4, 0);
+            BCryptFinishHash(hash, out.data() + kWeChatDbPageSize - 64, 64, 0);
+            BCryptDestroyHash(hash);
+            BCryptCloseAlgorithmProvider(hmacAlg, 0);
+            if (corruptHmac)
+                out[kWeChatDbPageSize - 1] ^= 0xFF;
+        }
+        return out;
+    };
+
+    std::vector<uint8_t> plainPage1(kWeChatDbPageSize, 0);
+    std::memcpy(plainPage1.data(), "SQLite format 3\0", 16);
+    plainPage1[18] = 2;
+    plainPage1[19] = 2;
+    plainPage1[31] = 1;
+    plainPage1[100] = 0x5A;
+    const std::vector<uint8_t> encPage1 = makeEncryptedPage(1, plainPage1, 0x11, false);
+    require(VerifySqlCipher4Page1(key.data(), encPage1.data()), "valid synthetic SQLCipher 4 page 1 verifies");
+    std::vector<uint8_t> badPage1 = encPage1;
+    badPage1[kWeChatDbPageSize - 1] ^= 0x01;
+    require(!VerifySqlCipher4Page1(key.data(), badPage1.data()), "tampered page 1 fails HMAC check");
+
+    std::vector<uint8_t> decrypted;
+    require(DecryptSqlCipher4Buffer(encPage1, key.data(), false, decrypted) && decrypted.size() == kWeChatDbPageSize &&
+                std::memcmp(decrypted.data(), "SQLite format 3\0", 16) == 0 && decrypted[100] == 0x5A,
+            "SQLCipher 4 buffer decrypts cleanly");
+
+    std::vector<uint8_t> plainPage2(kWeChatDbPageSize, 0);
+    plainPage2[0] = 13;
+    plainPage2[42] = 0x77;
+    const std::vector<uint8_t> encPage2 = makeEncryptedPage(2, plainPage2, 0x22, false);
+    std::vector<uint8_t> rawWal(kWeChatWalHeaderSize + 2 * (kWeChatWalFrameHeaderSize + kWeChatDbPageSize), 0);
+    for (size_t i = 0; i < 8; ++i)
+        rawWal[16 + i] = static_cast<uint8_t>(0x30 + i);
+    rawWal[kWeChatWalHeaderSize + 3] = 2;
+    std::memcpy(rawWal.data() + kWeChatWalHeaderSize + 8, rawWal.data() + 16, 8);
+    std::memcpy(rawWal.data() + kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize, encPage2.data(), kWeChatDbPageSize);
+    const size_t f1 = kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize + kWeChatDbPageSize;
+    rawWal[f1 + 3] = 2;
+    rawWal[f1 + 8] = 0xFF;
+    require(MergeEncryptedWalInMemory(decrypted, rawWal, key.data(), false) && decrypted.size() == 2 * kWeChatDbPageSize &&
+                decrypted[kWeChatDbPageSize + 42] == 0x77 && decrypted[18] == 1 && decrypted[19] == 1 && decrypted[31] == 2,
+            "WAL merge applies valid salt frame, skips stale salt, grows pages, and normalizes header 1,1");
+
+    WeChatContactPolicy friendPolicy{L"Alice Remark", false, false};
+    WeChatRow rFriend = BuildWeChatDbRow({L"wxid_abc", 2, L"hello\nworld", 100, L"", 1}, &friendPolicy);
+    require(rFriend.chat == L"Alice Remark" && rFriend.summary == L"hello world" && rFriend.unread == 2 && !rFriend.muted && !rFriend.official &&
+                !rFriend.collapsed,
+            "friend row uses contact display name and flattens newlines");
+
+    WeChatContactPolicy mutedGroup{L"Dev Group", true, false};
+    WeChatRow rGroup = BuildWeChatDbRow({L"12345@chatroom", 5, L"ping", 100, L"", 1}, &mutedGroup);
+    require(rGroup.chat == L"Dev Group" && rGroup.muted && !rGroup.official, "muted group marked muted");
+
+    WeChatContactPolicy officialPolicy{L"Some News", false, true};
+    WeChatRow rOfficial = BuildWeChatDbRow({L"gh_abcdef", 3, L"article", 100, L"", 49}, &officialPolicy);
+    require(rOfficial.official, "verify_flag/gh_ marked official");
+
+    WeChatRow rPlaceholder = BuildWeChatDbRow({L"@placeholder_foldgroup", 1, L"ignored", 100, L"", 1}, nullptr);
+    require(rPlaceholder.collapsed && rPlaceholder.muted, "@placeholder_ internal session collapsed and muted");
+
+    WeChatRow rSys = BuildWeChatDbRow({L"brandsessionholder", 4, L"", 100, L"", 1}, nullptr);
+    require(rSys.official, "brandsessionholder marked official");
+}
+
 } // namespace
 
 int main()
@@ -512,6 +642,7 @@ int main()
     CheckMsixNoticeMatching();
     CheckWpnWatcherHelpers();
     CheckNoticeSourceGate();
+    CheckWeChatDbHelpers();
     if (g_failed)
         return 1;
     std::cout << "messengers: all checks passed\n";

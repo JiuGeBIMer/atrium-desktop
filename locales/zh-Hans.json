@@ -1142,6 +1142,9 @@
   "Choose apps Stage Manager leaves alone": "选择台前调度不管理的应用",
   "At the left, where macOS has its Apple menu: a click opens these settings.": "在最左边，相当于 macOS 苹果菜单的位置：点击打开设置中心。",
   "Opens Windows' Settings.": "打开 Windows 设置。",
-  "Opens File Explorer.": "打开文件资源管理器。"
+  "Opens File Explorer.": "打开文件资源管理器。",
+  "Read WeChat local database (experimental)": "读取微信本地数据库（实验性）",
+  "Read WeChat local database": "读取微信本地数据库",
+  "Reads WeChat 4.x's local encrypted session and contact databases in memory (read-only) for chat names and message previews, including on WeChat 4.2.1.11+ or when closed to the tray. Decrypted data never touches disk. Off by default.": "在内存中只读解密微信 4.x 本地会话与联系人数据库，以获取会话名称和消息预览（支持微信 4.2.1.11+ 及关闭到托盘状态）。解密数据不会写入磁盘，默认关闭。"
  }
 }

@@ -770,6 +770,15 @@ void CheckWidgetStackingMinimize()
     p = ComputeWidgetStackPlan({hiddenTop, chrome, sentinel, progman}, mon1, chrome.hwnd, false, false);
     Require(p.after == chrome.hwnd && p.aboveDesktop == std::vector<HWND>{chrome.hwnd}, "hidden topmost window ends the candidates");
 }
+void CheckWeChatReadDbSetting()
+{
+    Settings settings, parsed;
+    Require(!settings.wechatReadDb && Settings::FromJson(LR"({})", Settings{}, parsed) && !parsed.wechatReadDb, "wechatReadDb defaults to false");
+    settings.wechatReadDb = true;
+    Require(Settings::FromJson(settings.ToJson(), Settings{}, parsed) && parsed.wechatReadDb, "wechatReadDb survives saving");
+    Require(Settings::FromJson(LR"({})", settings, parsed) && parsed.wechatReadDb, "partial updates retain wechatReadDb");
+    Require(Settings::FromJson(LR"({"wechatReadDb":"bad"})", settings, parsed) && parsed.wechatReadDb, "malformed wechatReadDb retains the current value");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -778,6 +787,7 @@ int main(int argc, char** argv)
     if (std::any_of(argv + 1, argv + argc, [](const char* arg) { return std::string_view(arg) == "--normalize"; }))
         return RunNormalizer() ? 0 : 1;
     CheckSettings();
+    CheckWeChatReadDbSetting();
     CheckStageDragMerge();
     CheckSettingsNormalization();
     CheckExtrasSettings();
