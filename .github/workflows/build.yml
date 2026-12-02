@@ -7,6 +7,7 @@ on:
   schedule:
     - cron: '0 3 * * 1' # the whole tree, every unit, once a week
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -16,11 +17,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  package:
+  lint:
     # Visual Studio 2022 (MSVC 14.4x), as the developers': windows-latest moved to Visual Studio 18, whose
     # standard library refuses clang-tidy 19. A newer toolchain is an upgrade of its own (LLVM 20, the baseline).
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -68,9 +69,6 @@ jobs:
       - name: Test localization validation
         shell: pwsh
         run: ./tools/tests/check-localization.tests.ps1
-      - name: Build native, settings, the tests and the portable package
-        shell: pwsh
-        run: ./tools/build.ps1 -Zip -Tests -Ninja
       - name: Lint (text, native rules, clang-format, clang-tidy, .NET)
         shell: pwsh
         env:
@@ -92,16 +90,38 @@ jobs:
               }
             }
           }
-          ./tools/lint.ps1 -Tidy -DotNet -BuildDir native/build/win-x64 @baseArgs
+          ./tools/lint.ps1 -Tidy -DotNet @baseArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Test lint rules
         shell: pwsh
         run: ./tools/tests/lint.tests.ps1
-      - name: Run native and settings regression checks
+
+  build-and-test:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      SCCACHE_GHA_ENABLED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Build native, settings, the tests and the portable package
+        shell: pwsh
+        run: ./tools/build.ps1 -Zip -Tests -Ninja
+      - name: Run native tests
         shell: pwsh
         run: |
-          ctest --test-dir native/build/win-x64 --output-on-failure --timeout 60
+          New-Item -ItemType Directory -Path test-results -Force | Out-Null
+          ctest --test-dir native/build/win-x64 -j 4 --output-on-failure --timeout 60 --output-junit test-results/release-ctest.xml
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run settings and localization checks
+        shell: pwsh
+        run: |
           dotnet run --project tests/SettingsChecks/SettingsChecks.csproj -c Release -- --core-normalizer native/build/win-x64/tests/display_settings_tests.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet run --project tests/LocalizationChecks/LocalizationChecks.csproj -c Release
@@ -120,6 +140,21 @@ jobs:
       - name: Verify packaged portable zip
         shell: pwsh
         run: ./tools/verify-package.ps1 -SmokeStart
+      - name: Show sccache statistics
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
+      - name: Write test summary
+        if: always()
+        shell: pwsh
+        run: ./tools/ci/write-test-summary.ps1 -Title "Release CTest & Package Checks" -JUnitPath test-results/release-ctest.xml
+      - name: Upload JUnit results on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-ctest-junit
+          path: test-results/release-ctest.xml
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Atrium-win-x64
@@ -134,8 +169,12 @@ jobs:
   asan:
     runs-on: windows-2022
     timeout-minutes: 20
+    env:
+      SCCACHE_GHA_ENABLED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Configure MSVC x64 and ASan runtime path
         shell: pwsh
         run: |
@@ -172,4 +211,80 @@ jobs:
         run: cmake --build native/build/asan
       - name: Run native tests under AddressSanitizer
         shell: pwsh
-        run: ctest --test-dir native/build/asan --output-on-failure --timeout 60
+        run: |
+          New-Item -ItemType Directory -Path test-results -Force | Out-Null
+          ctest --test-dir native/build/asan -j 4 --output-on-failure --timeout 60 --output-junit test-results/asan-ctest.xml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Show sccache statistics
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
+      - name: Write test summary
+        if: always()
+        shell: pwsh
+        run: ./tools/ci/write-test-summary.ps1 -Title "ASan CTest" -JUnitPath test-results/asan-ctest.xml
+      - name: Upload JUnit results on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: asan-ctest-junit
+          path: test-results/asan-ctest.xml
+          if-no-files-found: ignore
+
+  debug:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      SCCACHE_GHA_ENABLED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Configure MSVC x64
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = if (Test-Path $vswhere) { & $vswhere -latest -products * -property installationPath 2>$null } else { $null }
+          $vcvars = if ($vs) { Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat' } else { $null }
+          if (-not $vcvars -or -not (Test-Path $vcvars)) {
+            throw 'debug: Visual Studio vcvars64.bat not found'
+          }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $envLines = & cmd /c "`"$vcvars`" >nul && set"
+          if ($LASTEXITCODE) { throw "debug: vcvars64.bat failed (exit $LASTEXITCODE)" }
+          foreach ($line in $envLines) {
+            if ($line -match '^([^=]+)=(.*)$') {
+              $k = $Matches[1]; $v = $Matches[2]
+              if ($k -ieq 'PATH' -or $before[$k] -cne $v) {
+                "$k=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+              }
+            }
+          }
+      - name: Configure native Debug
+        shell: pwsh
+        run: cmake -G Ninja -S native -B native/build/debug -DCMAKE_BUILD_TYPE=Debug -DATRIUM_BUILD_TESTS=ON -DATRIUM_DEVELOPMENT=ON
+      - name: Build native Debug
+        shell: pwsh
+        run: cmake --build native/build/debug
+      - name: Run native tests under Debug
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path test-results -Force | Out-Null
+          ctest --test-dir native/build/debug -j 4 --output-on-failure --timeout 60 --output-junit test-results/debug-ctest.xml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Show sccache statistics
+        if: always()
+        shell: pwsh
+        run: sccache --show-stats
+      - name: Write test summary
+        if: always()
+        shell: pwsh
+        run: ./tools/ci/write-test-summary.ps1 -Title "Debug CTest" -JUnitPath test-results/debug-ctest.xml
+      - name: Upload JUnit results on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: debug-ctest-junit
+          path: test-results/debug-ctest.xml
+          if-no-files-found: ignore

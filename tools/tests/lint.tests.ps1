@@ -35,6 +35,9 @@ function New-TemplateRepo([string]$dir) {
     Write-RepoFile $dir '.gitignore' '/native/build/'
     Write-RepoFile $dir 'native/CMakeLists.txt' "cmake_minimum_required(VERSION 3.20)`nproject(Atrium VERSION 2.7.0 LANGUAGES CXX)"
     Write-RepoFile $dir 'native/core/core.manifest' '<assemblyIdentity type="win32" name="Atrium" version="2.7.0.0" />'
+    Write-RepoFile $dir 'native/core/core.rc' ("VS_VERSION_INFO VERSIONINFO`n FILEVERSION 2,7,0,0`n PRODUCTVERSION 2,7,0,0`n" +
+        "BEGIN`n BLOCK `"StringFileInfo`"`n BEGIN`n  BLOCK `"080404b0`"`n  BEGIN`n" +
+        "   VALUE `"FileVersion`", `"2.7.0`"`n   VALUE `"ProductVersion`", `"2.7.0`"`n  END`n END`nEND")
     Write-RepoFile $dir 'settings/Atrium.Settings/Atrium.Settings.csproj' '<Project><PropertyGroup><Version>2.7.0</Version></PropertyGroup></Project>'
     Write-RepoFile $dir 'settings/Atrium.Settings/app.manifest' '<assemblyIdentity version="2.7.0.0" />'
     Write-RepoFile $dir 'tools/Uninstall.ps1' '# ok' $true $true
@@ -248,6 +251,18 @@ try {
     Invoke-Git $r @('add', '-A'); Invoke-Git $r @('commit', '-q', '-m', 'ver')
     Write-RepoFile $r 'native/core/a.h' $hdr
     Invoke-LintCase $r @('-Base', 'HEAD', '-Paths', 'native/core/*.h') 1 @('Atrium\.Settings\.csproj: version:')
+
+    $r = New-FixtureRepo 'ver-core-rc'
+    $rcBase = [IO.File]::ReadAllText((Join-Path $r 'native/core/core.rc'))
+    foreach ($pair in @(
+        @('FILEVERSION 2,7,0,0', 'FILEVERSION 2,8,0,0', 'FILEVERSION 2\.8\.0'),
+        @('PRODUCTVERSION 2,7,0,0', 'PRODUCTVERSION 2,8,0,0', 'PRODUCTVERSION 2\.8\.0'),
+        @('"FileVersion", "2.7.0"', '"FileVersion", "2.8.0"', 'FileVersion 2\.8\.0'),
+        @('"ProductVersion", "2.7.0"', '"ProductVersion", "2.8.0"', 'ProductVersion 2\.8\.0')
+    )) {
+        Write-RepoFile $r 'native/core/core.rc' ($rcBase.Replace($pair[0], $pair[1]))
+        Invoke-LintCase $r @() 1 @("native/core/core\.rc: version: $($pair[2])")
+    }
 
     # 8. End-to-end mini -Tidy (deps + overload + anonymous lambdas)
     $r = New-FixtureRepo 'mini-tidy'

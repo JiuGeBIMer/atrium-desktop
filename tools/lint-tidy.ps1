@@ -291,13 +291,32 @@ function Invoke-TidyCheck(
             '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DATRIUM_DEVELOPMENT=OFF', '-DATRIUM_BUILD_TESTS=ON')
         if ($ninja) { $cmakeArgs += "-DCMAKE_MAKE_PROGRAM=$ninja" }
         Invoke-Tool 'cmake' $cmakeArgs | Out-Null
-        Invoke-Tool 'cmake' @('--build', $build) | Out-Null # the generated shader headers
+        $hasShaders = $ninja -and [bool]((Invoke-Tool $ninja @('-C', $build, '-t', 'targets', 'all')).Lines |
+            Where-Object { $_ -match '^atrium_shaders:' } | Select-Object -First 1)
+        $buildArgs = if ($hasShaders) { @('--build', $build, '--target', 'atrium_shaders') } else { @('--build', $build) }
+        Invoke-Tool 'cmake' $buildArgs | Out-Null # the generated shader headers
     }
 
     $ccEntries = @((Get-Content -LiteralPath (Join-Path $build 'compile_commands.json') -Raw | ConvertFrom-Json))
+    $hadLauncher = $false
+    $launcherRx = '(?:^|[\\/])s?ccache(?:\.exe)?$'
     $unitSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $objToUnit = @{}; $unitDevDefined = @{}
     foreach ($entry in $ccEntries) {
+        if ($entry.command) {
+            $rawCmd = [string]$entry.command
+            if ($rawCmd -match '^\s*(?:"([^"]+)"|(\S+))\s+(.+)$') {
+                $firstTok = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+                if ($firstTok -match $launcherRx) {
+                    $entry.command = $Matches[3]
+                    $hadLauncher = $true
+                }
+            }
+        }
+        if ($entry.arguments -and $entry.arguments.Count -gt 1 -and [string]$entry.arguments[0] -match $launcherRx) {
+            $entry.arguments = @($entry.arguments | Select-Object -Skip 1)
+            $hadLauncher = $true
+        }
         $f = [string]$entry.file
         if ($f -notmatch '[\\/]native[\\/](core|tests)[\\/].*\.cpp$') { continue }
         $u = [IO.Path]::GetFullPath($f)
@@ -339,20 +358,24 @@ function Invoke-TidyCheck(
                 [void]$selectedSet.Add($curUnit)
             }
         }
-        if ($Base -and -not $FullRun) {
-            $units = @($units | Where-Object { $touchedSet.Contains((Rel $_)) -or $selectedSet.Contains($_) -or -not $seenUnits.Contains($_) })
-        }
-    } else {
+    }
+    if ($seenUnits.Count -lt $units.Count) {
         $directCache = @{}
         $hasHlsl = [bool]($touchedSet | Where-Object { $_ -match '^native/core/render/shaders/.*\.hlsl$' } | Select-Object -First 1)
-        foreach ($u in $units) { $unitHeaders[$u] = Get-StaticHeaders $u $Root $directCache }
-        if ($Base -and -not $FullRun) {
-            $units = @($units | Where-Object {
-                $uRel = Rel $_
-                $touchedSet.Contains($uRel) -or ($hasHlsl -and $uRel -eq 'native/core/render/glass_renderer.cpp') -or
-                    [bool]($unitHeaders[$_] | Where-Object { $touchedSet.Contains((Rel $_)) } | Select-Object -First 1)
-            })
+        foreach ($u in $units) {
+            if ($seenUnits.Count -gt 0 -and $seenUnits.Contains($u)) { continue }
+            $unitHeaders[$u] = Get-StaticHeaders $u $Root $directCache
+            if ($Base -and -not $FullRun) {
+                $uRel = Rel $u
+                if ($touchedSet.Contains($uRel) -or ($hasHlsl -and $uRel -eq 'native/core/render/glass_renderer.cpp') -or
+                    [bool]($unitHeaders[$u] | Where-Object { $touchedSet.Contains((Rel $_)) } | Select-Object -First 1)) {
+                    [void]$selectedSet.Add($u)
+                }
+            }
         }
+    }
+    if ($Base -and -not $FullRun) {
+        $units = @($units | Where-Object { $touchedSet.Contains((Rel $_)) -or $selectedSet.Contains($_) })
     }
 
     foreach ($u in $units) {
@@ -375,20 +398,34 @@ function Invoke-TidyCheck(
             [pscustomobject]@{ Unit = $u; ExtraArg = $(if ($devDef) { '-UATRIUM_DEVELOPMENT' } else { '-DATRIUM_DEVELOPMENT' }); RecordRatchets = $devDef }
         }
     })
-    $results = if ($jobs.Count) {
-        @($jobs | ForEach-Object -ThrottleLimit $throttle -Parallel {
-            $job = $_; $errFile = [IO.Path]::GetTempFileName()
-            try {
-                $argsList = @('-p', $using:build, "--config-file=$using:tidyConfig", '--quiet')
-                if ($job.ExtraArg) { $argsList += "--extra-arg=$($job.ExtraArg)" }
-                $stdout = @(& $using:clangTidy @argsList $job.Unit 2>$errFile | ForEach-Object { "$_" })
-                $exit = $LASTEXITCODE
-                $stderr = if (Test-Path $errFile) { [IO.File]::ReadAllLines($errFile) } else { @() }
-            } finally { Remove-Item $errFile -ErrorAction SilentlyContinue }
-            [pscustomobject]@{ Unit = $job.Unit; ExtraArg = $job.ExtraArg; RecordRatchets = $job.RecordRatchets
-                Exit = $exit; Stdout = $stdout; Stderr = $stderr }
-        })
-    } else { @() }
+    $tidyBuildDir = $build
+    $sanitizedDir = $null
+    $results = @()
+    try {
+        if ($hadLauncher -and $jobs.Count) {
+            $sanitizedDir = Join-Path ([IO.Path]::GetTempPath()) "atrium-tidy-cc-$([guid]::NewGuid().ToString('N'))"
+            $null = New-Item -ItemType Directory -Path $sanitizedDir -Force
+            $jsonOut = ConvertTo-Json -InputObject @($ccEntries) -Depth 10
+            [IO.File]::WriteAllText((Join-Path $sanitizedDir 'compile_commands.json'), $jsonOut, [Text.UTF8Encoding]::new($false))
+            $tidyBuildDir = $sanitizedDir
+        }
+        $results = if ($jobs.Count) {
+            @($jobs | ForEach-Object -ThrottleLimit $throttle -Parallel {
+                $job = $_; $errFile = [IO.Path]::GetTempFileName()
+                try {
+                    $argsList = @('-p', $using:tidyBuildDir, "--config-file=$using:tidyConfig", '--quiet')
+                    if ($job.ExtraArg) { $argsList += "--extra-arg=$($job.ExtraArg)" }
+                    $stdout = @(& $using:clangTidy @argsList $job.Unit 2>$errFile | ForEach-Object { "$_" })
+                    $exit = $LASTEXITCODE
+                    $stderr = if (Test-Path $errFile) { [IO.File]::ReadAllLines($errFile) } else { @() }
+                } finally { Remove-Item $errFile -ErrorAction SilentlyContinue }
+                [pscustomobject]@{ Unit = $job.Unit; ExtraArg = $job.ExtraArg; RecordRatchets = $job.RecordRatchets
+                    Exit = $exit; Stdout = $stdout; Stderr = $stderr }
+            })
+        } else { @() }
+    } finally {
+        if ($sanitizedDir) { Remove-Item -LiteralPath $sanitizedDir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 
     $seen = @{}; $fileLinesCache = @{}
     foreach ($r in $results) {

@@ -575,19 +575,32 @@ function Find-HeaderCycle([string]$u, [string[]]$stack) {
 }
 foreach ($h in ($headerEdges.Keys | Sort-Object)) { if (-not $cycleState.ContainsKey($h)) { Find-HeaderCycle $h @($h) } }
 
-# --- One version: the native project, the settings app and both manifests --------------------------------------
-$versions = [ordered]@{
-    'native/CMakeLists.txt'                        = 'project\(\w+ VERSION (\d+\.\d+\.\d+)'
-    'settings/Atrium.Settings/Atrium.Settings.csproj' = '<Version>(\d+\.\d+\.\d+)</Version>'
-    'native/core/core.manifest'                    = '<assemblyIdentity type="win32" name="Atrium" version="(\d+\.\d+\.\d+)\.0"'
-    'settings/Atrium.Settings/app.manifest'        = '<assemblyIdentity version="(\d+\.\d+\.\d+)\.0"'
-}
-$found = foreach ($file in $versions.Keys) {
-    $m = [regex]::Match([IO.File]::ReadAllText((Join-Path $Root $file)), $versions[$file])
-    [pscustomobject]@{ File = $file; Version = if ($m.Success) { $m.Groups[1].Value } else { '?' } }
+# --- One version: the native project, the settings app, manifests and resource file ----------------------------
+$versionChecks = @(
+    @{ File = 'native/CMakeLists.txt'; Pattern = 'project\(\w+ VERSION (\d+\.\d+\.\d+)'; Label = '' }
+    @{ File = 'settings/Atrium.Settings/Atrium.Settings.csproj'; Pattern = '<Version>(\d+\.\d+\.\d+)</Version>'; Label = '' }
+    @{ File = 'native/core/core.manifest'; Pattern = '<assemblyIdentity type="win32" name="Atrium" version="(\d+\.\d+\.\d+)\.0"'; Label = '' }
+    @{ File = 'settings/Atrium.Settings/app.manifest'; Pattern = '<assemblyIdentity version="(\d+\.\d+\.\d+)\.0"'; Label = '' }
+    @{ File = 'native/core/core.rc'; Pattern = '\bFILEVERSION\s+(\d+),(\d+),(\d+),0\b'; Label = 'FILEVERSION ' }
+    @{ File = 'native/core/core.rc'; Pattern = '\bPRODUCTVERSION\s+(\d+),(\d+),(\d+),0\b'; Label = 'PRODUCTVERSION ' }
+    @{ File = 'native/core/core.rc'; Pattern = '"FileVersion",\s*"(\d+\.\d+\.\d+)"'; Label = 'FileVersion ' }
+    @{ File = 'native/core/core.rc'; Pattern = '"ProductVersion",\s*"(\d+\.\d+\.\d+)"'; Label = 'ProductVersion ' }
+)
+$versionText = @{}
+$found = foreach ($chk in $versionChecks) {
+    if (-not $versionText.ContainsKey($chk.File)) {
+        $versionText[$chk.File] = [IO.File]::ReadAllText((Join-Path $Root $chk.File))
+    }
+    $m = [regex]::Match($versionText[$chk.File], $chk.Pattern)
+    $ver = if (-not $m.Success) { '?' }
+        elseif ($m.Groups.Count -ge 4) { "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value)" }
+        else { $m.Groups[1].Value }
+    [pscustomobject]@{ File = $chk.File; Version = $ver; Label = $chk.Label }
 }
 $expected = $found[0].Version
-foreach ($f in $found | Where-Object Version -ne $expected) { Fail $f.File 'version' "$($f.Version), the project is $expected" }
+foreach ($f in $found | Where-Object Version -ne $expected) {
+    Fail $f.File 'version' "$($f.Label)$($f.Version), the project is $expected"
+}
 
 # --- clang-format: the whole native tree ----------------------------------------------------------------------
 if (-not $clangFormat) { $errors.Add("lint: clang-format $llvmMajor not found") }
