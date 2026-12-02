@@ -76,6 +76,8 @@ CheckOptions:
   readability-identifier-naming.StaticConstantPrefix: k
   readability-identifier-naming.GlobalVariableCase: camelBack
   readability-identifier-naming.GlobalVariablePrefix: g_
+  readability-identifier-naming.GlobalVariableIgnoredRegexp: '^gtest_'
+  readability-identifier-naming.ClassIgnoredRegexp: '.*_Test$'
   readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
   readability-identifier-naming.FunctionIgnoredRegexp: '^(wmain|wWinMain)$'
   readability-identifier-naming.MethodIgnoredRegexp: '^(get|put)_[A-Z]\w*$'

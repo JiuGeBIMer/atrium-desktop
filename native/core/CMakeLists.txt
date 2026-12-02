@@ -1,5 +1,7 @@
 # Atrium: resident process (glass bar, tray icon, settings pipe).
 
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/WX;/permissive-;/utf-8;/DUNICODE;/D_UNICODE>")
+
 # HLSL is compiled at build time into headers; the runtime needs no compiler.
 find_program(ATRIUM_FXC fxc
     HINTS "$ENV{WindowsSdkVerBinPath}/x64"
