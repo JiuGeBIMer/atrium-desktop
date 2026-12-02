@@ -39,7 +39,7 @@ internal sealed record PickedApp(string Name, string Path, string Args, string A
 
 // Client of the Atrium.Core settings pipe (docs/SETTINGS-PROTOCOL.md). When the
 // core is not running, settings are read from and written to the file directly.
-internal sealed class CoreClient : IDisposable
+internal sealed partial class CoreClient : IDisposable
 {
     internal sealed partial class NativeProcessWaitHandle : WaitHandle
     {
