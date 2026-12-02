@@ -1,3 +1,43 @@
+include(FetchContent)
+set(ATRIUM_GTEST_URL "https://github.com/google/googletest/archive/refs/tags/v1.18.0.zip" CACHE STRING "GoogleTest archive URL")
+set(gtest_force_shared_crt OFF CACHE BOOL "" FORCE)
+set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(googletest
+    URL "${ATRIUM_GTEST_URL}"
+    URL_HASH SHA256=63b9c77751a5b8f492486005f67533fdc58682b67476fcb91650be5958d5195a
+    SYSTEM
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(googletest)
+
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/WX;/permissive-;/utf-8;/DUNICODE;/D_UNICODE>")
+
+include(GoogleTest)
+add_executable(atrium_unit_tests
+    bar_edge.cpp
+    capture_policy.cpp
+    glass_present_retry.cpp
+    hover_wave.cpp)
+target_link_libraries(atrium_unit_tests PRIVATE atrium_core_lib GTest::gtest_main)
+gtest_discover_tests(atrium_unit_tests
+    DISCOVERY_MODE PRE_TEST
+    PROPERTIES LABELS "unit" TIMEOUT 30)
+
+add_executable(atrium_render_tests
+    render/render_test_env.cpp
+    render/glass_render_tests.cpp
+    render/genie_render_tests.cpp
+    render/bar_painter_render_tests.cpp)
+target_link_libraries(atrium_render_tests PRIVATE atrium_core_lib GTest::gtest_main)
+set(render_test_fonts MiSans-Medium.otf MiSans-Demibold.otf MiSans-Semibold.otf)
+list(TRANSFORM render_test_fonts PREPEND ${PROJECT_SOURCE_DIR}/../assets/fonts/)
+add_custom_command(TARGET atrium_render_tests POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:atrium_render_tests>/Fonts
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${render_test_fonts} $<TARGET_FILE_DIR:atrium_render_tests>/Fonts)
+gtest_discover_tests(atrium_render_tests
+    DISCOVERY_MODE PRE_TEST
+    PROPERTIES LABELS "render;warp" TIMEOUT 60)
+
 add_executable(display_settings_tests display_settings.cpp)
 target_link_libraries(display_settings_tests PRIVATE atrium_core_lib)
 add_test(NAME display_settings COMMAND display_settings_tests --development)
@@ -7,21 +47,9 @@ target_link_libraries(app_processes_tests PRIVATE atrium_core_lib)
 add_test(NAME app_processes COMMAND app_processes_tests)
 set_tests_properties(app_processes PROPERTIES TIMEOUT 20)
 
-add_executable(bar_edge_tests bar_edge.cpp)
-target_link_libraries(bar_edge_tests PRIVATE atrium_core_lib)
-add_test(NAME bar_edge COMMAND bar_edge_tests)
-
-add_executable(capture_policy_tests capture_policy.cpp)
-target_link_libraries(capture_policy_tests PRIVATE atrium_core_lib)
-add_test(NAME capture_policy COMMAND capture_policy_tests)
-
 add_executable(near_hover_tests near_hover.cpp)
 target_link_libraries(near_hover_tests PRIVATE atrium_core_lib)
 add_test(NAME near_hover COMMAND near_hover_tests)
-
-add_executable(hover_wave_tests hover_wave.cpp)
-target_link_libraries(hover_wave_tests PRIVATE atrium_core_lib)
-add_test(NAME hover_wave COMMAND hover_wave_tests)
 
 add_executable(stage_excluded_tests stage_excluded.cpp)
 target_link_libraries(stage_excluded_tests PRIVATE atrium_core_lib)
@@ -220,10 +248,6 @@ target_link_libraries(crash_dump_tests PRIVATE atrium_core_lib)
 add_test(NAME crash_dump COMMAND crash_dump_tests --development --data-dir "${CMAKE_CURRENT_BINARY_DIR}/crash_dump_test_data")
 set_tests_properties(crash_dump PROPERTIES TIMEOUT 30)
 
-add_executable(glass_present_retry_tests glass_present_retry.cpp)
-target_link_libraries(glass_present_retry_tests PRIVATE atrium_core_lib)
-add_test(NAME glass_present_retry COMMAND glass_present_retry_tests)
-
 add_executable(stage_watch_tests stage_watch.cpp)
 target_link_libraries(stage_watch_tests PRIVATE atrium_core_lib)
 add_test(NAME stage_watch COMMAND stage_watch_tests)
@@ -273,3 +297,5 @@ add_executable(desktop_agent_sched_tests desktop_agent_sched.cpp)
 target_link_libraries(desktop_agent_sched_tests PRIVATE atrium_core_lib)
 add_test(NAME desktop_agent_sched COMMAND desktop_agent_sched_tests --development --data-dir "${CMAKE_CURRENT_BINARY_DIR}/test_data/desktop_agent_sched")
 set_tests_properties(desktop_agent_sched PROPERTIES TIMEOUT 30)
+
+set_tests_properties(desktop_agent desktop_agent_e2e desktop_agent_pipe desktop_agent_races panel_fixes PROPERTIES RESOURCE_LOCK desktop_shell)
