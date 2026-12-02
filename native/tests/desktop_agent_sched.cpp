@@ -4,6 +4,7 @@
 #include "shell/desktop_agent_ipc.h"
 #include "shell/pipe_io.h"
 
+#include <gtest/gtest.h>
 #include <windows.h>
 
 #include <winrt/Windows.Foundation.h>
@@ -11,7 +12,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <cstdio>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -23,16 +23,6 @@
 using namespace atrium;
 
 namespace {
-
-int g_failures = 0;
-
-void Check(bool ok, const char* what)
-{
-    if (!ok) {
-        std::fprintf(stderr, "FAIL: %s\n", what);
-        ++g_failures;
-    }
-}
 
 std::wstring UniquePipe(const wchar_t* tag, uint64_t suffix)
 {
@@ -48,6 +38,34 @@ template<class Pred> bool WaitUntil(Pred&& pred, DWORD timeoutMs = 4000)
     }
     return pred();
 }
+
+struct StopThreadGuard {
+    HANDLE stopEvent = nullptr;
+    std::thread th;
+    ~StopThreadGuard() { StopAndJoin(); }
+    void StopAndJoin()
+    {
+        if (stopEvent)
+            SetEvent(stopEvent);
+        if (th.joinable())
+            th.join();
+    }
+    StopThreadGuard() = default;
+    StopThreadGuard(const StopThreadGuard&) = delete;
+    StopThreadGuard& operator=(const StopThreadGuard&) = delete;
+};
+
+struct EventSetGuard {
+    HANDLE event = nullptr;
+    explicit EventSetGuard(HANDLE ev = nullptr) : event(ev) {}
+    ~EventSetGuard()
+    {
+        if (event)
+            SetEvent(event);
+    }
+    EventSetGuard(const EventSetGuard&) = delete;
+    EventSetGuard& operator=(const EventSetGuard&) = delete;
+};
 
 std::vector<uint8_t> MakePatternBytes(size_t count, uint8_t seed)
 {
@@ -112,21 +130,36 @@ bool TryGetSnapshotWithTip(std::mutex& mu, const std::vector<AgentTraySnapshot>&
     return false;
 }
 
-void TestInFlightRetryCoalescesBitmapBuilds()
+TEST(DesktopAgentSchedTest, IsolatedDataDir)
 {
-    const std::wstring cmdPipe = UniquePipe(L"RetryCoalesceCmd", 1), evtPipe = UniquePipe(L"RetryCoalesceEvt", 1);
-    const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)}, evtReady{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-    const winrt::handle hostReady{CreateEventW(nullptr, TRUE, FALSE, nullptr)}, retryInFlightEvt{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const std::wstring dataDir = DataDirectory();
+    EXPECT_TRUE(!dataDir.empty() && dataDir.ends_with(L"desktop_agent_sched")) << "DataDirectory() ends with desktop_agent_sched";
+}
+
+TEST(DesktopAgentSchedTest, InFlightRetryCoalescesBitmapBuilds)
+{
+    const std::wstring cmdPipe = UniquePipe(L"RetryCoalesceCmd", 1);
+    const std::wstring evtPipe = UniquePipe(L"RetryCoalesceEvt", 1);
+    const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle evtReady{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle hostReady{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle retryInFlightEvt{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
     const winrt::handle burstDoneEvt{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ASSERT_TRUE(stop && evtReady && hostReady && retryInFlightEvt && burstDoneEvt) << "create retry coalesce events";
 
     const std::vector<uint8_t> initPixels = MakePatternBytes(64ULL * 64ULL * 4ULL, 11);
     const std::vector<uint8_t> finalPixels = MakePatternBytes(64ULL * 64ULL * 4ULL, 73);
-    std::mutex srcMu, rxMu;
+    std::mutex srcMu;
+    std::mutex rxMu;
     std::vector<HostIcon> srcIcons{MakeTestIcon(L"hwnd:42:1", 64, 101, 1, L"InitialTip", initPixels)};
     std::vector<AgentTraySnapshot> receivedSnapshots;
-    std::atomic_int snapshotBuildCalls{0}, attemptNum{0};
+    std::atomic_int snapshotBuildCalls{0};
+    std::atomic_int attemptNum{0};
 
-    std::thread mockEvt = StartMockEvtServer(evtPipe, stop.get(), evtReady.get(), [&](const std::string& raw) {
+    StopThreadGuard mockEvtGuard;
+    mockEvtGuard.stopEvent = stop.get();
+    EventSetGuard burstGuard(burstDoneEvt.get());
+    mockEvtGuard.th = StartMockEvtServer(evtPipe, stop.get(), evtReady.get(), [&](const std::string& raw) {
         AgentEventMessage evt;
         if (!ValidateAndParseAgentEvent(raw, evt) || evt.type != AgentEventType::TraySnapshot)
             return SerializeAgentEventReply(AgentEventReply{true});
@@ -145,7 +178,7 @@ void TestInFlightRetryCoalescesBitmapBuilds()
         }
         return SerializeAgentEventReply(AgentEventReply{true});
     });
-    Check(WaitForSingleObject(evtReady.get(), 3000) == WAIT_OBJECT_0, "RetryCoalesce mock Evt server ready");
+    ASSERT_EQ(WaitForSingleObject(evtReady.get(), 3000), WAIT_OBJECT_0) << "RetryCoalesce mock Evt server ready";
 
     std::function<void()> pushSnap;
     DesktopAgentHostOptions opts;
@@ -165,56 +198,58 @@ void TestInFlightRetryCoalescesBitmapBuilds()
     };
 
     std::atomic<int> exitCode{-1};
-    std::thread hostThread([&] { exitCode.store(RunDesktopAgentWithOptions(GetCurrentProcessId(), 801, GetModuleHandleW(nullptr), opts)); });
-    Check(WaitForSingleObject(hostReady.get(), 4000) == WAIT_OBJECT_0 && pushSnap, "RetryCoalesce host ready");
+    StopThreadGuard hostGuard;
+    hostGuard.stopEvent = stop.get();
+    hostGuard.th = std::thread([&] { exitCode.store(RunDesktopAgentWithOptions(GetCurrentProcessId(), 801, GetModuleHandleW(nullptr), opts)); });
+    ASSERT_TRUE(WaitForSingleObject(hostReady.get(), 4000) == WAIT_OBJECT_0 && pushSnap) << "RetryCoalesce host ready";
 
-    if (pushSnap) {
-        pushSnap();
-        Check(WaitForSingleObject(retryInFlightEvt.get(), 4000) == WAIT_OBJECT_0, "post-cooldown retry TraySnapshot entered gated in-flight ACK");
-        {
-            std::lock_guard lock(srcMu);
-            srcIcons[0].tip = L"FinalCoalescedTip";
-            srcIcons[0].imageVersion = 999;
-            srcIcons[0].image = std::make_shared<const IconImage>(64, 64, finalPixels);
-        }
-        const int callsBeforeBurst = snapshotBuildCalls.load();
-        for (int i = 0; i < 20; ++i) {
-            pushSnap();
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-        std::string syncRaw;
-        AgentCommandReply syncReply;
-        Check(SendNamedPipeOneShot(cmdPipe, SerializeAgentCommand(AgentCommandMessage{AgentCommandType::SyncDropBars}), syncRaw, 2000, stop.get()) &&
-                  ValidateAndParseAgentCommandReply(syncRaw, syncReply) && syncReply.ok,
-              "STA FIFO fence SyncDropBars drained all 20 queued kMsgTraySnapshot messages");
-        Check(snapshotBuildCalls.load() == callsBeforeBurst, "zero redundant snapshot builds during in-flight ACK burst");
-
-        SetEvent(burstDoneEvt.get());
-        AgentTraySnapshot finalSnap;
-        const bool gotFinal = WaitUntil([&] { return TryGetSnapshotWithTip(rxMu, receivedSnapshots, L"FinalCoalescedTip", finalSnap); }, 4000);
-        Check(gotFinal, "received FinalCoalescedTip snapshot after in-flight burst");
-        Check(snapshotBuildCalls.load() <= callsBeforeBurst + 1, "post-ACK coalesced rebuild ran at most once");
-        Check(finalSnap.icons.size() == 1 && finalSnap.icons[0].tip == L"FinalCoalescedTip" && finalSnap.icons[0].imageVersion == 999 &&
-                  finalSnap.icons[0].width == 64 && finalSnap.icons[0].height == 64 && finalSnap.icons[0].pixels == finalPixels,
-              "final coalesced snapshot preserved exact 64x64 pixels, tip, and imageVersion 999");
+    pushSnap();
+    ASSERT_EQ(WaitForSingleObject(retryInFlightEvt.get(), 4000), WAIT_OBJECT_0) << "post-cooldown retry TraySnapshot entered gated in-flight ACK";
+    {
+        std::lock_guard lock(srcMu);
+        srcIcons[0].tip = L"FinalCoalescedTip";
+        srcIcons[0].imageVersion = 999;
+        srcIcons[0].image = std::make_shared<const IconImage>(64, 64, finalPixels);
     }
+    const int callsBeforeBurst = snapshotBuildCalls.load();
+    for (int i = 0; i < 20; ++i) {
+        pushSnap();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    std::string syncRaw;
+    AgentCommandReply syncReply;
+    EXPECT_TRUE(SendNamedPipeOneShot(cmdPipe, SerializeAgentCommand(AgentCommandMessage{AgentCommandType::SyncDropBars}), syncRaw, 2000, stop.get()) &&
+                ValidateAndParseAgentCommandReply(syncRaw, syncReply) && syncReply.ok)
+        << "STA FIFO fence SyncDropBars drained all 20 queued kMsgTraySnapshot messages";
+    EXPECT_EQ(snapshotBuildCalls.load(), callsBeforeBurst) << "zero redundant snapshot builds during in-flight ACK burst";
 
     SetEvent(burstDoneEvt.get());
-    SetEvent(stop.get());
-    if (mockEvt.joinable())
-        mockEvt.join();
-    if (hostThread.joinable())
-        hostThread.join();
-    Check(exitCode.load() == 0, "RetryCoalesce host exited cleanly");
+    AgentTraySnapshot finalSnap;
+    const bool gotFinal = WaitUntil([&] { return TryGetSnapshotWithTip(rxMu, receivedSnapshots, L"FinalCoalescedTip", finalSnap); }, 4000);
+    EXPECT_TRUE(gotFinal) << "received FinalCoalescedTip snapshot after in-flight burst";
+    EXPECT_LE(snapshotBuildCalls.load(), callsBeforeBurst + 1) << "post-ACK coalesced rebuild ran at most once";
+    EXPECT_TRUE(finalSnap.icons.size() == 1 && finalSnap.icons[0].tip == L"FinalCoalescedTip" && finalSnap.icons[0].imageVersion == 999 &&
+                finalSnap.icons[0].width == 64 && finalSnap.icons[0].height == 64 && finalSnap.icons[0].pixels == finalPixels)
+        << "final coalesced snapshot preserved exact 64x64 pixels, tip, and imageVersion 999";
+
+    mockEvtGuard.StopAndJoin();
+    hostGuard.StopAndJoin();
+    EXPECT_EQ(exitCode.load(), 0) << "RetryCoalesce host exited cleanly";
 }
 
-void TestYieldAfterQueuedSnapshotNotOverwritten()
+TEST(DesktopAgentSchedTest, YieldAfterQueuedSnapshotNotOverwritten)
 {
-    const std::wstring cmdPipe = UniquePipe(L"YieldOrderCmd", 2), evtPipe = UniquePipe(L"YieldOrderEvt", 2);
-    const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)}, hostReady{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-    const winrt::handle firstInFlightEvt{CreateEventW(nullptr, TRUE, FALSE, nullptr)}, releaseGateEvt{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const std::wstring cmdPipe = UniquePipe(L"YieldOrderCmd", 2);
+    const std::wstring evtPipe = UniquePipe(L"YieldOrderEvt", 2);
+    const winrt::handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle hostReady{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle firstInFlightEvt{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    const winrt::handle releaseGateEvt{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    ASSERT_TRUE(stop && hostReady && firstInFlightEvt && releaseGateEvt) << "create YieldOrder events";
 
-    std::atomic_int hookCalls{0}, handledCount{0}, sourceCalls{0};
+    std::atomic_int hookCalls{0};
+    std::atomic_int handledCount{0};
+    std::atomic_int sourceCalls{0};
     DesktopAgentClientOptions clientOpts;
     clientOpts.corePid = GetCurrentProcessId();
     clientOpts.generation = 802;
@@ -232,14 +267,16 @@ void TestYieldAfterQueuedSnapshotNotOverwritten()
     };
 
     DesktopAgentClient client({}, clientOpts);
-    Check(WaitUntil([&] { return client.EvtServerReady(); }), "YieldOrder client Evt server ready");
+    EventSetGuard releaseGuard(releaseGateEvt.get());
+    ASSERT_TRUE(WaitUntil([&] { return client.EvtServerReady(); })) << "YieldOrder client Evt server ready";
 
     std::mutex srcMu;
     std::vector<HostIcon> srcIcons{MakeTestIcon(L"hwnd:77:1", 16, 201, 1, L"Small", MakePatternBytes(16ULL * 16ULL * 4ULL, 5))};
     bool srcYielded = false;
     TrayHostYieldReason srcReason = TrayHostYieldReason::None;
 
-    std::function<void()> pushSnap, pushYield;
+    std::function<void()> pushSnap;
+    std::function<void()> pushYield;
     DesktopAgentHostOptions hostOpts;
     hostOpts.cmdPipeOverride = cmdPipe;
     hostOpts.evtPipeOverride = evtPipe;
@@ -258,60 +295,36 @@ void TestYieldAfterQueuedSnapshotNotOverwritten()
     };
 
     std::atomic<int> exitCode{-1};
-    std::thread hostThread([&] { exitCode.store(RunDesktopAgentWithOptions(GetCurrentProcessId(), 802, GetModuleHandleW(nullptr), hostOpts)); });
-    Check(WaitForSingleObject(hostReady.get(), 4000) == WAIT_OBJECT_0 && pushSnap && pushYield, "YieldOrder host ready");
+    StopThreadGuard hostGuard;
+    hostGuard.stopEvent = stop.get();
+    hostGuard.th = std::thread([&] { exitCode.store(RunDesktopAgentWithOptions(GetCurrentProcessId(), 802, GetModuleHandleW(nullptr), hostOpts)); });
+    ASSERT_TRUE(WaitForSingleObject(hostReady.get(), 4000) == WAIT_OBJECT_0 && pushSnap && pushYield) << "YieldOrder host ready";
 
-    if (pushSnap && pushYield) {
-        pushYield();
-        Check(WaitForSingleObject(firstInFlightEvt.get(), 4000) == WAIT_OBJECT_0, "first event in flight and paused before HandleEvent");
+    pushYield();
+    ASSERT_EQ(WaitForSingleObject(firstInFlightEvt.get(), 4000), WAIT_OBJECT_0) << "first event in flight and paused before HandleEvent";
 
-        const int callsBeforeSnap = sourceCalls.load();
-        pushSnap();
-        Check(WaitUntil([&] { return sourceCalls.load() > callsBeforeSnap; }), "STA PushTraySnapshot queued while event #1 in flight");
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    const int callsBeforeSnap = sourceCalls.load();
+    pushSnap();
+    EXPECT_TRUE(WaitUntil([&] { return sourceCalls.load() > callsBeforeSnap; })) << "STA PushTraySnapshot queued while event #1 in flight";
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
 
-        {
-            std::lock_guard lock(srcMu);
-            srcYielded = true;
-            srcReason = TrayHostYieldReason::OtherProcess;
-        }
-        const int callsBeforeYield = sourceCalls.load();
-        pushYield();
-        Check(WaitUntil([&] { return sourceCalls.load() > callsBeforeYield; }), "STA PushTrayYield queued after TraySnapshot");
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
-
-        SetEvent(releaseGateEvt.get());
-        Check(WaitUntil([&] { return handledCount.load() >= 3 && client.Yielded() && client.YieldReason() == TrayHostYieldReason::OtherProcess; }, 4000),
-              "client processed all 3 queued events and preserved newer TrayYield");
+    {
+        std::lock_guard lock(srcMu);
+        srcYielded = true;
+        srcReason = TrayHostYieldReason::OtherProcess;
     }
+    const int callsBeforeYield = sourceCalls.load();
+    pushYield();
+    EXPECT_TRUE(WaitUntil([&] { return sourceCalls.load() > callsBeforeYield; })) << "STA PushTrayYield queued after TraySnapshot";
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
 
     SetEvent(releaseGateEvt.get());
-    SetEvent(stop.get());
-    if (hostThread.joinable())
-        hostThread.join();
-    client.Shutdown();
-    Check(exitCode.load() == 0, "YieldOrder host exited cleanly");
-}
+    EXPECT_TRUE(WaitUntil([&] { return handledCount.load() >= 3 && client.Yielded() && client.YieldReason() == TrayHostYieldReason::OtherProcess; }, 4000))
+        << "client processed all 3 queued events and preserved newer TrayYield";
 
-void TestIsolatedDataDir()
-{
-    const std::wstring dataDir = DataDirectory();
-    Check(!dataDir.empty() && dataDir.ends_with(L"desktop_agent_sched"), "DataDirectory() ends with desktop_agent_sched");
+    hostGuard.StopAndJoin();
+    client.Shutdown();
+    EXPECT_EQ(exitCode.load(), 0) << "YieldOrder host exited cleanly";
 }
 
 } // namespace
-
-int main()
-{
-    winrt::init_apartment(winrt::apartment_type::multi_threaded);
-    TestIsolatedDataDir();
-    TestInFlightRetryCoalescesBitmapBuilds();
-    TestYieldAfterQueuedSnapshotNotOverwritten();
-    winrt::uninit_apartment();
-    if (g_failures > 0) {
-        std::fprintf(stderr, "%d desktop agent sched check(s) failed\n", g_failures);
-        return 1;
-    }
-    std::printf("desktop agent sched: all checks passed\n");
-    return 0;
-}
