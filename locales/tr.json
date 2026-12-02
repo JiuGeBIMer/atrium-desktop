@@ -1056,6 +1056,8 @@
   "A cross at the top right of a group in the strip closes its windows.": "Şeritteki bir grubun sağ üstündeki çarpı işareti pencerelerini kapatır.",
   "Loop card scrolling": "Kart kaydırmayı döngüye al",
   "Wrap past the last card back to the first when scrolling the strip.": "Şeridi kaydırırken son kartı geçince başa sar.",
+  "Not taken for a full-screen app": "Tam ekran uygulaması sayılmasın",
+  "The switching animation stops one pixel short of the screen's bottom, so Windows and other apps do not take it for a full-screen app (notification banners, shortcuts like Pulse's Ctrl Ctrl). Off, it covers the whole screen.": "Geçiş animasyonu ekranın alt kenarından bir piksel önce biter; böylece Windows ve diğer uygulamalar onu tam ekran uygulaması sanmaz (bildirim afişleri, Pulse'un Ctrl Ctrl gibi kısayolları). Kapalıyken tüm ekranı kaplar.",
   "Enable hibernation and hibernate": "Hazırda bekletmeyi etkinleştir ve hazırda beklet",
   "Hibernation cancelled": "Hazırda bekletme iptal edildi",
   "Administrator permission is required to enable hibernation.": "Hazırda bekletmeyi etkinleştirmek için yönetici izni gerekiyor.",

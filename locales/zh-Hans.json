@@ -1056,6 +1056,8 @@
   "A cross at the top right of a group in the strip closes its windows.": "指针停在侧边的一组窗口上时，右上角出现叉号，点它关闭这一组的窗口。",
   "Loop card scrolling": "循环滚动卡片",
   "Wrap past the last card back to the first when scrolling the strip.": "滚动侧边卡片列表到末尾时，继续循环回到第一张。",
+  "Not taken for a full-screen app": "不被识别为全屏应用",
+  "The switching animation stops one pixel short of the screen's bottom, so Windows and other apps do not take it for a full-screen app (notification banners, shortcuts like Pulse's Ctrl Ctrl). Off, it covers the whole screen.": "切换动画比屏幕底边短 1 像素，Windows 和其他应用就不会把它当成全屏程序（比如通知横幅被压住、Pulse 的 Ctrl+Ctrl 不响应）。关闭后动画铺满整个屏幕。",
   "Enable hibernation and hibernate": "启用休眠并休眠",
   "Hibernation cancelled": "已取消休眠",
   "Administrator permission is required to enable hibernation.": "启用休眠需要管理员权限。",

@@ -148,6 +148,7 @@ struct Settings {
     bool stageAvoid = true;          // always shown, a window taking the stage over the strip moves beside it
     bool stageCloseButton = true;    // a card in the strip shows a close button (its top right) under the pointer
     bool stageScrollWrap = true;     // scrolling the strip wraps past the last card back to the first
+    bool stageNotFullscreen = true;  // the flight layer a pixel short of the screen: not taken for a full-screen app
     // Apps Stage Manager leaves alone: their windows are never put away. Defaults cover the
     // screenshot tools whose own overlay/control bar must stay on screen while recording.
     std::vector<std::wstring> stageExcluded = DefaultStageExcluded();

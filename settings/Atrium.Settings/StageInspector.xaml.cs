@@ -31,6 +31,7 @@ public sealed partial class StageInspector : UserControl
         StageDragMergeSwitch.IsOn = s.StageDragMerge;
         StageCloseButtonSwitch.IsOn = s.StageCloseButton;
         StageScrollWrapSwitch.IsOn = s.StageScrollWrap;
+        StageNotFullscreenSwitch.IsOn = s.StageNotFullscreen;
         StageAvoidSwitch.IsOn = s.StageAvoid;
     }
 
@@ -70,4 +71,7 @@ public sealed partial class StageInspector : UserControl
 
     private void OnStageScrollWrapToggled(object sender, RoutedEventArgs e) =>
         Apply(s => s.StageScrollWrap = StageScrollWrapSwitch.IsOn);
+
+    private void OnStageNotFullscreenToggled(object sender, RoutedEventArgs e) =>
+        Apply(s => s.StageNotFullscreen = StageNotFullscreenSwitch.IsOn);
 }

@@ -1056,6 +1056,8 @@
   "A cross at the top right of a group in the strip closes its windows.": "Крестик в правом верхнем углу группы в полосе закрывает её окна.",
   "Loop card scrolling": "Циклическая прокрутка карточек",
   "Wrap past the last card back to the first when scrolling the strip.": "При прокрутке полосы возвращаться с последней карточки к первой.",
+  "Not taken for a full-screen app": "Не считаться полноэкранным приложением",
+  "The switching animation stops one pixel short of the screen's bottom, so Windows and other apps do not take it for a full-screen app (notification banners, shortcuts like Pulse's Ctrl Ctrl). Off, it covers the whole screen.": "Анимация переключения заканчивается на один пиксель выше нижнего края экрана, поэтому Windows и другие приложения не принимают её за полноэкранное приложение (баннеры уведомлений, сочетания вроде Ctrl Ctrl в Pulse). Если выключено, она занимает весь экран.",
   "Enable hibernation and hibernate": "Включить гибернацию и усыпить",
   "Hibernation cancelled": "Гибернация отменена",
   "Administrator permission is required to enable hibernation.": "Для включения гибернации нужны права администратора.",

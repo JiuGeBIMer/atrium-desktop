@@ -100,6 +100,7 @@
     "stageAvoid": {"type": "bool", "default": true},
     "stageCloseButton": {"type": "bool", "default": true},
     "stageScrollWrap": {"type": "bool", "default": true},
+    "stageNotFullscreen": {"type": "bool", "default": true},
     "stageExcluded": {"type": "stringArray", "default": ["snippingtool.exe", "screenclippinghost.exe", "microsoft.screensketch_"]},
     "imeStatus": {"type": "bool", "default": true},
     "imeBubble": {"type": "bool", "default": true},

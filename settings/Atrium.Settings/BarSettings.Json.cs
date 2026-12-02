@@ -105,6 +105,7 @@ internal sealed partial class BarSettings
             ["stageAvoid"] = StageAvoid,
             ["stageCloseButton"] = StageCloseButton,
             ["stageScrollWrap"] = StageScrollWrap,
+            ["stageNotFullscreen"] = StageNotFullscreen,
             ["widgetMaterial"] = WidgetMaterial,
             ["hideTaskbar"] = HideTaskbar,
             ["hideTaskbarKeepWindow"] = HideTaskbarKeepWindow,
@@ -255,6 +256,7 @@ internal sealed partial class BarSettings
         s.StageAvoid = Flag("stageAvoid", f.StageAvoid);
         s.StageCloseButton = Flag("stageCloseButton", f.StageCloseButton);
         s.StageScrollWrap = Flag("stageScrollWrap", f.StageScrollWrap);
+        s.StageNotFullscreen = Flag("stageNotFullscreen", f.StageNotFullscreen);
         s.StageExcluded = ReadStringArray(o, "stageExcluded", f.StageExcluded);
         ReadExtrasJson(o, s, f);
         string widgetMaterial = Str("widgetMaterial", f.WidgetMaterial);

@@ -102,6 +102,13 @@ Require(new BarSettings().StageScrollWrap && BarSettings.FromJson([], new()).Sta
         !BarSettings.FromJson(JsonNode.Parse("""{"stageScrollWrap":"bad"}""")!.AsObject(), scrollWrapOff).StageScrollWrap &&
         !new BarSettings().SameAs(scrollWrapOff),
     "Stage Manager strip scroll wrap is on by default, and off survives round trips, partial updates, and malformed values.");
+var notFullscreenOff = BarSettings.FromJson(JsonNode.Parse("""{"stageNotFullscreen":false}""")!.AsObject(), new());
+Require(new BarSettings().StageNotFullscreen && BarSettings.FromJson([], new()).StageNotFullscreen &&
+        !notFullscreenOff.StageNotFullscreen && !BarSettings.FromJson(notFullscreenOff.ToJson(), new()).StageNotFullscreen &&
+        !BarSettings.FromJson([], notFullscreenOff).StageNotFullscreen &&
+        !BarSettings.FromJson(JsonNode.Parse("""{"stageNotFullscreen":"bad"}""")!.AsObject(), notFullscreenOff).StageNotFullscreen &&
+        !new BarSettings().SameAs(notFullscreenOff),
+    "Stage Manager's flight layer stays clear of full-screen detection by default, and off survives round trips, partial updates, and malformed values.");
 var dragMergeOff = BarSettings.FromJson(JsonNode.Parse("""{"stageDragMerge":false}""")!.AsObject(), new());
 Require(!dragMergeOff.StageDragMerge && !BarSettings.FromJson(dragMergeOff.ToJson(), new()).StageDragMerge &&
         !BarSettings.FromJson([], dragMergeOff).StageDragMerge &&

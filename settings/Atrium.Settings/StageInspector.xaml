@@ -44,6 +44,10 @@
                               SwitchName="Loop card scrolling"
                               Note="Wrap past the last card back to the first when scrolling the strip."
                               Toggled="OnStageScrollWrapToggled" Flat="True" />
+            <local:ToggleTile x:Name="StageNotFullscreenSwitch" Title="Not taken for a full-screen app"
+                              SwitchName="Not taken for a full-screen app"
+                              Note="The switching animation stops one pixel short of the screen's bottom, so Windows and other apps do not take it for a full-screen app (notification banners, shortcuts like Pulse's Ctrl Ctrl). Off, it covers the whole screen."
+                              Toggled="OnStageNotFullscreenToggled" Flat="True" />
         </StackPanel>
         <StackPanel>
             <TextBlock Text="Actions" Style="{StaticResource SectionStyle}" />
