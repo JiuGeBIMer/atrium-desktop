@@ -262,6 +262,54 @@ void TestRecordPidAndPopupPolicies()
     Check(!IsHoverPopupStyle(WS_POPUP, WS_EX_APPWINDOW, false, {100, 100, 400, 300}, work), "app window rejected");
     Check(!IsHoverPopupStyle(WS_POPUP, 0, false, {0, 0, 2200, 1600}, work), "oversized window rejected as hover popup");
 }
+
+void TestOverflowChevronSelection()
+{
+    constexpr OverflowButtonCandidate kAnchor{true, false, false};
+    constexpr OverflowButtonCandidate kSys{false, true, false};
+    constexpr OverflowButtonCandidate kChevronSys{false, true, true};
+    constexpr OverflowButtonCandidate kOther{false, false, false};
+
+    // Case 1: Classic pinned Win11 (chevron before anchor, system icons after).
+    auto s = SelectOverflowChevron({kSys, kAnchor, kSys, kSys}, true);
+    Check(s.index == 0 && s.reason == OverflowChevronReason::BeforeAnchor && s.anchor && s.before == 1 && s.after == 2,
+          "pinned Win11 selects unique button before anchor");
+
+    // Case 2: Pinned icon with 0 secondary SystemTrayIcon buttons.
+    s = SelectOverflowChevron({kSys, kAnchor}, true);
+    Check(s.index == 0 && s.reason == OverflowChevronReason::BeforeAnchor && s.anchor && s.before == 1 && s.after == 0,
+          "pinned icon with no trailing SystemTrayIcon buttons still selects chevron");
+
+    // Case 3: #291 exact scenario — 0 pinned icons, 3 SystemTrayIcon buttons, overflow window exists.
+    s = SelectOverflowChevron({kSys, kSys, kSys}, true);
+    Check(s.index == 0 && s.reason == OverflowChevronReason::FirstWithoutAnchor && !s.anchor && s.before == 3 && s.after == 0,
+          "#291 selects first SystemTrayIcon when unpinned and overflow window exists");
+
+    // Case 4: 0 pinned icons, ChevronIconView ancestor identified even when overflow window does not exist yet.
+    s = SelectOverflowChevron({kChevronSys, kSys, kSys}, false);
+    Check(s.index == 0 && s.reason == OverflowChevronReason::ChevronAncestor, "ChevronIconView ancestor identifies chevron without requiring overflow window");
+
+    // Case 5: 0 pinned icons, no chevron ancestor, no overflow window -> fail closed (must not click IME/network).
+    s = SelectOverflowChevron({kSys, kSys}, false);
+    Check(s.index == -1 && s.reason == OverflowChevronReason::None, "does not misclick SystemTrayIcon when no overflow window or chevron ancestor exists");
+
+    // Case 6: Startup empty bridge.
+    s = SelectOverflowChevron({}, true);
+    Check(s.index == -1 && s.reason == OverflowChevronReason::None, "empty bridge returns None");
+
+    // Case 7: Ambiguous multiple chevron ancestors -> fail closed.
+    s = SelectOverflowChevron({kChevronSys, kChevronSys}, true);
+    Check(s.index == -1 && s.reason == OverflowChevronReason::None && s.chevronMatches == 2, "multiple chevron ancestors fail closed");
+
+    // Case 8: Ambiguous anchor=true with before=2 and no chevron ancestor -> fail closed.
+    s = SelectOverflowChevron({kSys, kSys, kAnchor, kSys}, true);
+    Check(s.index == -1 && s.reason == OverflowChevronReason::None && s.anchor && s.before == 2,
+          "multiple SystemTrayIcon before anchor without chevron ancestor fail closed");
+
+    // Case 9: Non-tray buttons interleaved before chevron.
+    s = SelectOverflowChevron({kOther, kSys, kAnchor, kSys}, true);
+    Check(s.index == 1 && s.reason == OverflowChevronReason::BeforeAnchor, "non-tray buttons interleaved before chevron preserve exact chevron index");
+}
 } // namespace
 
 int main()
@@ -273,6 +321,7 @@ int main()
     TestMenuFollow();
     TestPointerRightFallbackAndActionTarget();
     TestRecordPidAndPopupPolicies();
+    TestOverflowChevronSelection();
     if (g_failed)
         return 1;
     std::cout << "tray dispatch: all scenarios passed\n";
