@@ -86,6 +86,30 @@ bool TestPendingRestoresAndHiddenWindows()
         std::fprintf(stderr, "FAIL: shell_taskbar shown pending restore not raised\n");
         return false;
     }
+    // Up again but still at the minimized spot (#269): waited for, then brought up if it stays there (#176).
+    if (!atrium::AtMinimizedSpot({-32000, -32000, -31686, -31950}) || atrium::AtMinimizedSpot({-1500, 100, -500, 700}) ||
+        atrium::ClassifyWindowShow(true, true, false, true) != atrium::WindowShow::Settling ||
+        atrium::ClassifyWindowShow(true, true, true, true) != atrium::WindowShow::Minimized) {
+        std::fprintf(stderr, "FAIL: shell_taskbar settling restore check failed\n");
+        return false;
+    }
+    pending = {{a, 2000}};
+    ready = atrium::TakeRestored(pending, 500, [](HWND) { return atrium::WindowShow::Settling; });
+    if (!ready.empty() || pending.size() != 1) {
+        std::fprintf(stderr, "FAIL: shell_taskbar settling window raised before it is in place\n");
+        return false;
+    }
+    ready = atrium::TakeRestored(pending, 2000, [](HWND) { return atrium::WindowShow::Settling; });
+    if (ready.size() != 1 || ready[0] != a || !pending.empty()) {
+        std::fprintf(stderr, "FAIL: shell_taskbar window left at the minimized spot not raised at its time\n");
+        return false;
+    }
+    pending = {{a, 2000}};
+    ready = atrium::TakeRestored(pending, 2000, [](HWND) { return atrium::WindowShow::Minimized; });
+    if (!ready.empty() || !pending.empty()) {
+        std::fprintf(stderr, "FAIL: shell_taskbar minimized pending restore not dropped at its time\n");
+        return false;
+    }
     if (!atrium::IsSystemHelperWindowClass(L"IME") || !atrium::IsSystemHelperWindowClass(L"MSCTFIME UI") ||
         !atrium::IsSystemHelperWindowClass(L"GDI+ Window") || atrium::IsSystemHelperWindowClass(L"Notepad")) {
         std::fprintf(stderr, "FAIL: shell_taskbar IsSystemHelperWindowClass check failed\n");
