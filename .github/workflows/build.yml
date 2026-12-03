@@ -51,7 +51,7 @@ jobs:
     # Visual Studio 2022 (MSVC 14.4x), as the developers': windows-latest moved to Visual Studio 18, whose
     # standard library refuses clang-tidy 19. A newer toolchain is an upgrade of its own (LLVM 20, the baseline).
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -93,6 +93,26 @@ jobs:
           }
           # The binaries the wheels carry, not their Python launchers.
           $exes | ForEach-Object DirectoryName | Sort-Object -Unique | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Cache GoogleTest v1.18.0
+        id: gtest-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.tool_cache }}/googletest-v1.18.0
+          key: googletest-v1.18.0-63b9c777
+      - name: Prepare GoogleTest archive
+        shell: pwsh
+        env:
+          GTEST_DIR: ${{ runner.tool_cache }}/googletest-v1.18.0
+          GTEST_CACHE_HIT: ${{ steps.gtest-cache.outputs.cache-hit }}
+        run: |
+          $zip = Join-Path $env:GTEST_DIR 'v1.18.0.zip'
+          if ($env:GTEST_CACHE_HIT -ne 'true' -or -not (Test-Path -LiteralPath $zip -PathType Leaf)) {
+            New-Item -ItemType Directory -Path $env:GTEST_DIR -Force | Out-Null
+            $tmp = "$zip.tmp"
+            Invoke-WebRequest -Uri 'https://github.com/google/googletest/archive/refs/tags/v1.18.0.zip' -OutFile $tmp
+            Move-Item -LiteralPath $tmp -Destination $zip -Force
+          }
+          "ATRIUM_GTEST_URL=$($zip.Replace('\', '/'))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Check localization tables
         shell: pwsh
         run: ./tools/check-localization.ps1
@@ -103,21 +123,23 @@ jobs:
         shell: pwsh
         env:
           GH_EVENT: ${{ github.event_name }}
+          GH_REF_TYPE: ${{ github.ref_type }}
           GH_BASE_REF: ${{ github.base_ref }}
           GH_BEFORE: ${{ github.event.before }}
           CHANGES_FULL: ${{ needs.changes.outputs.full }}
-        # Run full lint when changes.full is true; otherwise scope incremental -Tidy/-Base to the changed files.
+          FORCE_FULL: ${{ inputs.force_full }}
+        # Normal main pushes and non-full PRs pass a verified -Base (lint.ps1 still escalates to full tidy on global config edits).
         run: |
           $baseArgs = @{}
-          if ($env:CHANGES_FULL -ne 'true') {
-            if ($env:GH_EVENT -eq 'pull_request') {
+          if ($env:FORCE_FULL -ne 'true') {
+            if ($env:GH_EVENT -eq 'pull_request' -and $env:CHANGES_FULL -ne 'true') {
               $base = "origin/$env:GH_BASE_REF"
               git rev-parse --verify --quiet "$base^{commit}" *> $null
               if ($LASTEXITCODE -eq 0) {
                 git merge-base $base HEAD *> $null
                 if ($LASTEXITCODE -eq 0) { $baseArgs = @{ Base = $base } }
               }
-            } elseif ($env:GH_EVENT -eq 'push') {
+            } elseif ($env:GH_EVENT -eq 'push' -and $env:GH_REF_TYPE -ne 'tag') {
               $before = $env:GH_BEFORE
               if ($before -and $before -notmatch '^0+$') {
                 git rev-parse --verify --quiet "$before^{commit}" *> $null
