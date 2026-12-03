@@ -82,9 +82,11 @@ public:
     void SetAutoHide(bool autoHide);
     // A window minimized on the stage goes to the strip (setting stageMinimize), on a card of its own.
     // A window whose minimize Stage Manager animates itself (into its strip).
+    // A window the stage puts away itself (a pick in the strip, a click on the desktop) is its own whether
+    // or not minimized windows go to the strip; the user's minimize of a stage window only when they do.
     bool OwnsMinimize(HWND window) const
     {
-        return minimizeToStrip_ && enabled_ && (up_.contains(window) || parked_.contains(window) || Flying(window) || InStage(window));
+        return enabled_ && (parked_.contains(window) || Flying(window) || (minimizeToStrip_ && (up_.contains(window) || InStage(window))));
     }
     void SetMinimizeToStrip(bool on);
     // EVENT_SYSTEM_MINIMIZESTART (its hook while the option is on): at once, not when the task model next reports.
