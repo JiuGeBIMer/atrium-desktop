@@ -2,6 +2,13 @@
  "schema": 1,
  "language": "zh-Hans",
  "strings": {
+  "Per-app volume on the taskbar": "任务栏应用音量",
+  "Scroll on an app icon to change its volume; Ctrl+click mutes it.": "在应用图标上滚动滚轮调节它的音量，Ctrl+单击静音。",
+  "Volume change per notch": "每格音量变化",
+  "No audio session": "没有音频会话",
+  "Audio control unavailable": "音频控制不可用",
+  "Muted: %d%%": "已静音：%d%%",
+  "Volume: %d%%": "音量：%d%%",
   "Atrium.Settings.exe was not found. Make sure the Settings folder in the installation directory is complete.": "没有找到 Atrium.Settings.exe。请确认安装目录中的 Settings 文件夹完整。",
   "Appearance Settings…": "外观设置…",
   "Show Desktop": "显示桌面",

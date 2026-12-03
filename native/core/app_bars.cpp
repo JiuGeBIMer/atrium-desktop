@@ -325,6 +325,11 @@ void ConfigureBar(Bar& bar)
     bar.iconProvider = [](const std::wstring& key, int px) { return g_app.tasks->Icon(key, px); };
     bar.onActivate = [&bar](const std::wstring& key) { g_app.tasks->Activate(key, bar.TaskMonitor()); };
     bar.onLaunch = [](const std::wstring& key) { g_app.tasks->Launch(key); };
+    bar.audioTargets = [](const std::wstring& key) { return g_app.tasks->AudioTargets(key); };
+    bar.onAppAudioChanged = [] {
+        if (g_app.control)
+            g_app.control->AudioChanged();
+    };
     bar.onItemMenu = ShowItemMenu;
     bar.onClockClick = ToggleCalendar;
     bar.onReorder = Reorder;

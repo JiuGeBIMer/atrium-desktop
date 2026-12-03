@@ -87,6 +87,7 @@ void ReadBarSettingsJson(const json::JsonObject& o, Settings& s)
     flag(L"autoWidth", s.autoWidth);
     flag(L"showRunning", s.showRunning);
     num(L"notifyTimeout", s.notifyTimeout);
+    num(L"taskbarAppVolumeStep", s.taskbarAppVolumeStep);
     flag(L"notifyAlways", s.notifyAlways);
     num(L"nearEnter", s.nearEnter);
     num(L"nearLeave", s.nearLeave);
@@ -399,6 +400,8 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     flag(L"taskbarRightPrimaryOnly", s.taskbarRightPrimaryOnly);
     flag(L"windowsContextMenu", s.windowsContextMenu);
     flag(L"clickWindowPicker", s.clickWindowPicker);
+    flag(L"taskbarAppVolume", s.taskbarAppVolume);
+    num(L"taskbarAppVolumeStep", s.taskbarAppVolumeStep);
     num(L"notifyTimeout", s.notifyTimeout);
     flag(L"notifyAlways", s.notifyAlways);
     num(L"nearEnter", s.nearEnter);
@@ -500,6 +503,8 @@ void Settings::Clamp()
     c(iconSpacing, 2, 40, d.iconSpacing);
     c(magnify, 1, 2, d.magnify);
     c(notifyTimeout, 3, 30, d.notifyTimeout);
+    c(taskbarAppVolumeStep, 1, 20, d.taskbarAppVolumeStep);
+    taskbarAppVolumeStep = std::round(taskbarAppVolumeStep);
     c(nearEnter, 2, 160, d.nearEnter);
     c(nearLeave, 2, 200, d.nearLeave);
     c(dockDisplayDelay, 100, 2000, d.dockDisplayDelay);
@@ -623,6 +628,7 @@ bool Settings::FromJson(const std::wstring& text, const Settings& base, Settings
     flag(L"taskbarRightPrimaryOnly", s.taskbarRightPrimaryOnly);
     flag(L"windowsContextMenu", s.windowsContextMenu);
     flag(L"clickWindowPicker", s.clickWindowPicker);
+    flag(L"taskbarAppVolume", s.taskbarAppVolume);
     display(L"notifyPlacement", s.notifyPlacement);
     display(L"startupMode", s.startupMode);
     ReadPinsJson(o, s);

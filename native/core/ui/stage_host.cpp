@@ -196,25 +196,38 @@ void StageHost::SyncDisplays(const std::vector<DisplayInfo>& displays, bool refr
 {
     const std::vector<StageDisplayTarget> targets = ResolveStageDisplayTargets(displays, displayMode_, desktopDisplay_, onRight_, outerEdge_);
     const HMONITOR legacyMonitor = ResolveDisplay(displays, desktopDisplay_);
-    std::vector<std::unique_ptr<StageManager>> next;
-    std::vector<std::unique_ptr<StageManager>> retired;
-    next.reserve(targets.size());
+    // stages_ stays whole until the swap below: SetMonitor and a new stage's setup pump messages, and a
+    // minimize seen meanwhile (OwnsMinimize, from the genie's hook) walks it.
+    std::vector<StageManager*> order; // the stages in the targets' order, kept or created
+    std::vector<std::unique_ptr<StageManager>> created;
+    order.reserve(targets.size());
     bool topologyChanged = false;
 
     for (const StageDisplayTarget& target : targets) {
-        auto found = std::ranges::find_if(stages_, [&](const auto& s) { return s && s->DisplayId() == target.id; });
+        auto found = std::ranges::find_if(stages_, [&](const auto& s) { return s->DisplayId() == target.id; });
         if (found != stages_.end()) {
-            std::unique_ptr<StageManager> existing = std::move(*found);
-            ApplyParamsToStage(*existing, target.onRight);
-            existing->SetMonitor(target.monitor, refresh);
-            existing->SetEnabled(enabled_);
-            next.push_back(std::move(existing));
+            StageManager& existing = **found;
+            ApplyParamsToStage(existing, target.onRight);
+            existing.SetMonitor(target.monitor, refresh);
+            existing.SetEnabled(enabled_);
+            order.push_back(&existing);
         } else {
-            auto created = std::make_unique<StageManager>(instance_, tasks_, target.id);
-            ConfigureStage(*created, target, legacyMonitor);
-            next.push_back(std::move(created));
+            auto stage = std::make_unique<StageManager>(instance_, tasks_, target.id);
+            ConfigureStage(*stage, target, legacyMonitor);
+            order.push_back(stage.get());
+            created.push_back(std::move(stage));
             topologyChanged = true;
         }
+    }
+    std::vector<std::unique_ptr<StageManager>> next;
+    std::vector<std::unique_ptr<StageManager>> retired;
+    next.reserve(order.size());
+    for (StageManager* stage : order) {
+        auto own = [stage](const auto& s) { return s.get() == stage; };
+        if (auto kept = std::ranges::find_if(stages_, own); kept != stages_.end())
+            next.push_back(std::move(*kept));
+        else
+            next.push_back(std::move(*std::ranges::find_if(created, own)));
     }
     for (auto& old : stages_) {
         if (old) {

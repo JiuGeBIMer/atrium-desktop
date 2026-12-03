@@ -104,6 +104,7 @@ ControlCenter::~ControlCenter()
         resultStop_ = true;
     }
     fastWorker_.Stop();
+    audioWorker_.Stop();
     slowWorker_.Stop();
     wifiWorker_.Stop();
     if (stopEvent_)
@@ -253,6 +254,11 @@ void ControlCenter::ShowPage(Page page)
     pageMs_ = ClockMs();
     if (page != Page::Main)
         ResetLists(page); // a page opens at its top, with its current row in view
+    // The sound page follows the apps' volumes closely (a taskbar wheel, another mixer) while it shows.
+    if (page == Page::Sound)
+        SetTimer(surface_.Hwnd(), kAudioRefreshTimer, 500, nullptr);
+    else
+        KillTimer(surface_.Hwnd(), kAudioRefreshTimer);
     hover_.clear();
     Place();
     surface_.Invalidate();
@@ -331,6 +337,13 @@ void ControlCenter::WriteRadios()
     });
 }
 
+void ControlCenter::AudioChanged()
+{
+    ++audioGen_; // discard a read started before the taskbar write completed
+    if (surface_.Visible())
+        ReadAudio(false);
+}
+
 void ControlCenter::ReadAudio(bool icons)
 {
     audioIcons_ |= icons;
@@ -343,7 +356,8 @@ void ControlCenter::ReadAudio(bool icons)
     icons = std::exchange(audioIcons_, false);
     unsigned gen = audioGen_;
     int px = int(std::lround(26 * surface_.Scale()));
-    slowWorker_.Post(L"audio", [this, px, icons, gen] {
+    // WMI brightness/radio queries must not delay volume feedback.
+    audioWorker_.Post(L"audio", [this, px, icons, gen] {
         auto r = std::make_unique<AudioRead>();
         r->gen = gen;
         r->outputs = ListAudioOutputs();
@@ -742,13 +756,16 @@ bool ControlCenter::Message(UINT m, WPARAM w, LPARAM l, LRESULT& /*result*/)
             Close();
         return false;
     case WM_TIMER:
+        if (w == kAudioRefreshTimer) {
+            if (surface_.Visible() && page_ == Page::Sound && dragging_.empty())
+                ReadAudio(false);
+            return true;
+        }
         if (w != kStatusTimer)
             return OnAsync(m, w, l);
         if (onChanged)
             onChanged();
         ReadRadios(page_ == Page::Bluetooth);
-        if (page_ == Page::Sound && dragging_.empty())
-            ReadAudio(false);
         if (page_ == Page::Cast)
             ReadMode();
         return true;
