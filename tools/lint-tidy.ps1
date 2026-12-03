@@ -51,6 +51,7 @@ function Get-TouchedShaderHeaders([string]$Build, [System.Collections.Generic.Ha
 
 function Get-StaticHeaders([string]$StartFile, [string]$Root, [hashtable]$DirectCache, [string[]]$ExtraIncludeDirs = @()) {
     $coreDir = Join-Path $Root 'native/core'
+    $testsDir = Join-Path $Root 'native/tests'
     $extraPrefixes = @($ExtraIncludeDirs | Where-Object { $_ } | ForEach-Object {
         [IO.Path]::GetFullPath($_).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     })
@@ -67,7 +68,12 @@ function Get-StaticHeaders([string]$StartFile, [string]$Root, [hashtable]$Direct
                     if ($line -match '^\s*#\s*include\s*[<"]([^>"]+)[>"]') {
                         $incName = $Matches[1]
                         $cand = [IO.Path]::GetFullPath((Join-Path $curDir $incName))
-                        if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { $cand = [IO.Path]::GetFullPath((Join-Path $coreDir $incName)) }
+                        if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) {
+                            $cand = [IO.Path]::GetFullPath((Join-Path $coreDir $incName))
+                        }
+                        if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) {
+                            $cand = [IO.Path]::GetFullPath((Join-Path $testsDir $incName))
+                        }
                         if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) {
                             foreach ($extraDir in $ExtraIncludeDirs) {
                                 if (-not $extraDir) { continue }
@@ -289,10 +295,55 @@ function Set-UniqueCount([System.Collections.IDictionary]$map, [string]$baseKey,
     $map[$key] = $value; $key
 }
 
+function Get-FileSha256Hex([string]$Path, [hashtable]$HashCache) {
+    if (-not $HashCache.ContainsKey($Path)) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $fs = [IO.File]::OpenRead($Path)
+            try {
+                $HashCache[$Path] = [BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-', '').ToLowerInvariant()
+            } finally { $fs.Dispose() }
+        } finally { $sha.Dispose() }
+    }
+    $HashCache[$Path]
+}
+
+function Normalize-TidyCmdPaths([string]$Text, [string]$Root, [string]$Build) {
+    $out = $Text
+    foreach ($pair in @(@($Build, '<BUILD>'), @($Root, '<ROOT>'))) {
+        $norm = [IO.Path]::GetFullPath($pair[0]).TrimEnd('\', '/')
+        foreach ($variant in @($norm.Replace('\', '/'), $norm.Replace('/', '\'))) {
+            $out = [regex]::Replace($out, [regex]::Escape($variant), $pair[1], [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        }
+    }
+    $out
+}
+
+function Get-TidyJobCacheKey(
+    [string]$ToolVersion, [string]$TidyConfigHash, [string]$Unit, [string]$Cmd,
+    [string]$ExtraArg, $Deps, [string]$Root, [string]$Build, [hashtable]$HashCache
+) {
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.Append("tidy-cache-v1`n").Append($ToolVersion).Append("`n").Append($TidyConfigHash).Append("`n")
+    [void]$sb.Append((Normalize-TidyCmdPaths $Cmd $Root $Build)).Append('|').Append($ExtraArg).Append("`n")
+    [void]$sb.Append((Rel $Unit)).Append('|').Append((Get-FileSha256Hex $Unit $HashCache)).Append("`n")
+    $depPairs = @(foreach ($dep in $Deps) {
+        if (-not $dep -or -not (Test-Path -LiteralPath $dep -PathType Leaf)) { continue }
+        $depKey = Normalize-TidyCmdPaths $dep $Root $Build
+        "$($depKey.Replace('\', '/'))|$(Get-FileSha256Hex $dep $HashCache)"
+    }) | Sort-Object -Unique
+    foreach ($dp in $depPairs) { [void]$sb.Append($dp).Append("`n") }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($sb.ToString())
+        [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+}
+
 function Invoke-TidyCheck(
     [string]$Root, [string]$Rules, [string]$BuildDir, [string]$Base, [bool]$FullRun, [string[]]$TouchedFiles,
     [System.Collections.Generic.HashSet[string]]$Analysed, [System.Collections.Generic.List[string]]$Errors,
-    [System.Collections.IDictionary]$Counts, [int]$LlvmMajor
+    [System.Collections.IDictionary]$Counts, [int]$LlvmMajor, [bool]$AllowCache = $true
 ) {
     Import-MsvcEnv
     $ninja = Find-Ninja
@@ -317,7 +368,7 @@ function Invoke-TidyCheck(
     $hadLauncher = $false
     $launcherRx = '(?:^|[\\/])s?ccache(?:\.exe)?$'
     $unitSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $objToUnit = @{}; $unitDevDefined = @{}
+    $objToUnit = @{}; $unitDevDefined = @{}; $unitCmd = @{}
     foreach ($entry in $ccEntries) {
         if ($entry.command) {
             $rawCmd = [string]$entry.command
@@ -340,6 +391,7 @@ function Invoke-TidyCheck(
         [void]$unitSet.Add($u)
         if ($entry.output) { $objToUnit[(([string]$entry.output).Replace('\', '/') -replace '^\./', '')] = $u }
         $cmd = if ($entry.command) { [string]$entry.command } elseif ($entry.arguments) { $entry.arguments -join ' ' } else { '' }
+        $unitCmd[$u] = $cmd
         $dev = $false
         foreach ($m in [regex]::Matches($cmd, '(?:^|[\s"])[-/](D|U)ATRIUM_DEVELOPMENT(?:=([^\s"]+))?(?=[\s"]|$)')) {
             $dev = ($m.Groups[1].Value -ne 'U') -and (-not $m.Groups[2].Success -or $m.Groups[2].Value -ne '0')
@@ -350,9 +402,11 @@ function Invoke-TidyCheck(
 
     $touchedSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($tf in $TouchedFiles) { if ($tf) { [void]$touchedSet.Add(($tf.Replace('\', '/') -replace '^\./', '')) } }
-    $unitHeaders = @{}
+    $unitHeaders = @{}; $unitCacheDeps = @{}
     $selectedSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $seenUnits = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $shaderIncDir = Join-Path $build 'core/shaders'
+    $shaderIncPrefix = [IO.Path]::GetFullPath($shaderIncDir).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     $touchedGen = if ($Base -and -not $FullRun) { Get-TouchedShaderHeaders $build $touchedSet } else { $null }
     if ($ninja -and (Test-Path -LiteralPath (Join-Path $build '.ninja_deps') -PathType Leaf)) {
         $curUnit = $null
@@ -365,11 +419,19 @@ function Invoke-TidyCheck(
             if (-not $line.StartsWith(' ') -or -not $curUnit) { if (-not $line.StartsWith(' ')) { $curUnit = $null }; continue }
             $dep = $line.Trim(); if (-not $dep) { continue }
             $depAbs = Resolve-BuildPath $build $dep; $depRel = Rel $depAbs
-            if ($depRel -match '^native/(?:core|tests)/.*\.h$') {
+            $isRepoHdr = $depRel -match '^native/(?:core|tests)/.*\.h$'
+            $isGenHdr = $depAbs.StartsWith($shaderIncPrefix, [StringComparison]::OrdinalIgnoreCase)
+            if ($isRepoHdr) {
                 if (-not $unitHeaders.ContainsKey($curUnit)) {
                     $unitHeaders[$curUnit] = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
                 }
                 [void]$unitHeaders[$curUnit].Add($depAbs)
+            }
+            if ($isRepoHdr -or $isGenHdr) {
+                if (-not $unitCacheDeps.ContainsKey($curUnit)) {
+                    $unitCacheDeps[$curUnit] = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                }
+                [void]$unitCacheDeps[$curUnit].Add($depAbs)
             }
             if ($Base -and -not $FullRun -and ($touchedSet.Contains($depRel) -or ($touchedGen -and $touchedGen.Contains($depAbs)))) {
                 [void]$selectedSet.Add($curUnit)
@@ -378,11 +440,12 @@ function Invoke-TidyCheck(
     }
     if ($seenUnits.Count -lt $units.Count) {
         $directCache = @{}
-        $shaderIncDir = Join-Path $build 'core/shaders'
         $hasHlsl = [bool]($touchedSet | Where-Object { $_ -match '^native/core/render/shaders/.*\.hlsl$' } | Select-Object -First 1)
         foreach ($u in $units) {
             if ($seenUnits.Count -gt 0 -and $seenUnits.Contains($u)) { continue }
-            $unitHeaders[$u] = Get-StaticHeaders $u $Root $directCache @($shaderIncDir)
+            $staticDeps = Get-StaticHeaders $u $Root $directCache @($shaderIncDir)
+            $unitHeaders[$u] = $staticDeps
+            $unitCacheDeps[$u] = $staticDeps
             if ($Base -and -not $FullRun) {
                 $uRel = Rel $u
                 $hitGenShader = $touchedGen -and $touchedGen.Count -gt 0 -and
@@ -410,16 +473,36 @@ function Invoke-TidyCheck(
     $clangTidy = Llvm 'clang-tidy.exe'
     if (-not $clangTidy) { throw "lint: clang-tidy $LlvmMajor not found" }
     $tidyConfig = Join-Path $Rules '.clang-tidy'; $devFileCache = @{}
+    $cacheDir = if ($AllowCache -and $env:ATRIUM_TIDY_CACHE_DIR) { $env:ATRIUM_TIDY_CACHE_DIR.Trim() } else { '' }
+    $toolVer = ''; $cfgHash = ''; $hashCache = @{}
+    if ($cacheDir) {
+        $null = New-Item -ItemType Directory -Path $cacheDir -Force
+        $toolVer = (@((Invoke-Tool $clangTidy @('--version')).Lines) | Where-Object { $_ } | Select-Object -First 1)
+        $cfgHash = Get-FileSha256Hex $tidyConfig $hashCache
+    }
     # One clang-tidy per processor, or ATRIUM_LINT_JOBS of them (several lints sharing a machine).
     $limit = 0
     $throttle = if ([int]::TryParse($env:ATRIUM_LINT_JOBS, [ref]$limit) -and $limit -gt 0) { $limit } else { [Environment]::ProcessorCount }
-    $jobs = @(foreach ($u in $units) {
+    $allJobs = @(foreach ($u in $units) {
         $hdrs = if ($unitHeaders.ContainsKey($u)) { $unitHeaders[$u] } else { @() }
         $hasBranch = Test-HasDevBranch $u $hdrs $devFileCache; $devDef = [bool]$unitDevDefined[$u]
         [pscustomobject]@{ Unit = $u; ExtraArg = ''; RecordRatchets = (-not $hasBranch) -or (-not $devDef) }
         if ($hasBranch) {
-            [pscustomobject]@{ Unit = $u; ExtraArg = $(if ($devDef) { '-UATRIUM_DEVELOPMENT' } else { '-DATRIUM_DEVELOPMENT' }); RecordRatchets = $devDef }
+            [pscustomobject]@{
+                Unit = $u; ExtraArg = $(if ($devDef) { '-UATRIUM_DEVELOPMENT' } else { '-DATRIUM_DEVELOPMENT' })
+                RecordRatchets = $devDef
+            }
         }
+    })
+    $jobs = @(foreach ($job in $allJobs) {
+        $marker = ''
+        if ($cacheDir) {
+            $deps = if ($unitCacheDeps.ContainsKey($job.Unit)) { $unitCacheDeps[$job.Unit] } else { @() }
+            $key = Get-TidyJobCacheKey $toolVer $cfgHash $job.Unit ([string]$unitCmd[$job.Unit]) $job.ExtraArg $deps $Root $build $hashCache
+            $marker = Join-Path $cacheDir "$key.ok"
+            if (Test-Path -LiteralPath $marker -PathType Leaf) { continue }
+        }
+        [pscustomobject]@{ Unit = $job.Unit; ExtraArg = $job.ExtraArg; RecordRatchets = $job.RecordRatchets; CacheMarker = $marker }
     })
     $tidyBuildDir = $build
     $sanitizedDir = $null
@@ -443,22 +526,25 @@ function Invoke-TidyCheck(
                     $stderr = if (Test-Path $errFile) { [IO.File]::ReadAllLines($errFile) } else { @() }
                 } finally { Remove-Item $errFile -ErrorAction SilentlyContinue }
                 [pscustomobject]@{ Unit = $job.Unit; ExtraArg = $job.ExtraArg; RecordRatchets = $job.RecordRatchets
-                    Exit = $exit; Stdout = $stdout; Stderr = $stderr }
+                    CacheMarker = $job.CacheMarker; Exit = $exit; Stdout = $stdout; Stderr = $stderr }
             })
         } else { @() }
     } finally {
         if ($sanitizedDir) { Remove-Item -LiteralPath $sanitizedDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
-    $seen = @{}; $fileLinesCache = @{}
+    $seen = @{}; $fileLinesCache = @{}; $wroteCache = $false
     foreach ($r in $results) {
         $unitRel = Rel $r.Unit; $tag = if ($r.ExtraArg) { "$unitRel ($($r.ExtraArg))" } else { $unitRel }
         $allLines = @($r.Stdout) + @($r.Stderr)
+        $hasDiagErr = $false
         if ($r.Exit -ne 0) { $Errors.Add("tool-error: clang-tidy failed on $tag (exit $($r.Exit)): $(Tail $allLines)") }
         foreach ($line in $allLines) {
             if ($line -match '^(?:(.+?):(\d+):\d+: )?(fatal error: .*)$') {
+                $hasDiagErr = $true
                 Fail $(if ($Matches[1]) { "$(Rel $Matches[1]):$($Matches[2])" } else { $unitRel }) 'clang-diagnostic-error' "$($Matches[3]) (in $tag)"
             } elseif ($line -match '^(.+?):(\d+):\d+: error: (.*) \[(clang-diagnostic-[\w-]+)\]$') {
+                $hasDiagErr = $true
                 Fail "$(Rel $Matches[1]):$($Matches[2])" $Matches[4] "$($Matches[3]) (in $tag)"
             }
         }
@@ -495,5 +581,15 @@ function Invoke-TidyCheck(
             }
         }
         . $flushPendingSize
+        if ($r.CacheMarker -and $r.Exit -eq 0 -and -not $hasDiagErr -and $r.Stdout.Count -eq 0) {
+            [IO.File]::WriteAllBytes($r.CacheMarker, @())
+            $wroteCache = $true
+        }
+    }
+    if ($cacheDir -and $wroteCache) {
+        $markers = @(Get-ChildItem -LiteralPath $cacheDir -Filter '*.ok' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)
+        if ($markers.Count -gt 2000) {
+            $markers | Select-Object -Skip 1500 | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
     }
 }

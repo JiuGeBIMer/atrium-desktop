@@ -512,6 +512,48 @@ try {
     Write-RepoFile $r 'native/build/no-deps/compile_commands.json' $shaderCc
     Invoke-LintCase $r @('-Tidy', '-Base', 'HEAD', '-BuildDir', 'native/build/no-deps') 1 @('genie_renderer\.cpp:\d+: cppcoreguidelines-pro-type-cstyle-cast:')
 
+    # 11. Smart sub-CMakeLists.txt scoping (source additions stay incremental; option edits trigger full tidy)
+    $r = New-FixtureRepo 'subcmake-scope'
+    Write-RepoFile $r 'native/CMakeLists.txt' ("cmake_minimum_required(VERSION 3.20)`nproject(Atrium VERSION 2.7.0 LANGUAGES CXX)`n" +
+        "set(CMAKE_CXX_STANDARD 20)`nadd_subdirectory(core)")
+    Write-RepoFile $r 'native/core/CMakeLists.txt' "add_library(core STATIC`n    unit.cpp)"
+    Write-RepoFile $r 'native/core/unit.cpp' ("int UnitFn(int v)`n{`n" +
+        "    char* q = (char*)&v;`n    return q != nullptr ? v : 0;`n}")
+    Invoke-Git $r @('add', '-A'); Invoke-Git $r @('commit', '-q', '-m', 'subcmake-base')
+    Write-RepoFile $r 'native/core/extra.cpp' 'int ExtraFn() { return 1; }'
+    Write-RepoFile $r 'native/core/CMakeLists.txt' "add_library(core STATIC`n    unit.cpp`n    extra.cpp)"
+    Invoke-LintCase $r @('-Tidy', '-Base', 'HEAD') 0 @('^lint: clean$')
+    Write-RepoFile $r 'native/core/CMakeLists.txt' "add_compile_options(/W4)`nadd_library(core STATIC`n    unit.cpp`n    extra.cpp)"
+    Invoke-LintCase $r @('-Tidy', '-Base', 'HEAD') 1 @('unit\.cpp:\d+: cppcoreguidelines-pro-type-cstyle-cast:')
+
+    # 12. Per-TU clang-tidy cache hit and header invalidation
+    $r = New-FixtureRepo 'tidy-cache'
+    Write-RepoFile $r 'native/CMakeLists.txt' ("cmake_minimum_required(VERSION 3.20)`nproject(Atrium VERSION 2.7.0 LANGUAGES CXX)`n" +
+        "set(CMAKE_CXX_STANDARD 20)`nadd_library(core STATIC core/unit.cpp)`ntarget_include_directories(core PRIVATE core)")
+    Write-RepoFile $r 'native/core/leaf.h' "$hdr`ninline int LeafVal(int v) { return v; }"
+    Write-RepoFile $r 'native/core/unit.cpp' "#include `"leaf.h`"`nint UnitRun(int v) { return LeafVal(v); }"
+    Invoke-Git $r @('add', '-A'); Invoke-Git $r @('commit', '-q', '-m', 'cache-base')
+    $prevCacheDir = $env:ATRIUM_TIDY_CACHE_DIR
+    $testCacheDir = Join-Path $fixtureRoot 'tidy-cache-store'
+    try {
+        $env:ATRIUM_TIDY_CACHE_DIR = $testCacheDir
+        Invoke-LintCase $r @('-Tidy') 0 @('^lint: clean$')
+        $markers1 = @(Get-ChildItem -LiteralPath $testCacheDir -Filter '*.ok' -File)
+        if ($markers1.Count -lt 1) { throw 'Expected at least 1 cached tidy marker after clean -Tidy run' }
+        $ts1 = $markers1[0].LastWriteTimeUtc
+        Start-Sleep -Milliseconds 50
+        Invoke-LintCase $r @('-Tidy') 0 @('^lint: clean$')
+        $markers2 = @(Get-ChildItem -LiteralPath $testCacheDir -Filter '*.ok' -File)
+        if ($markers2.Count -ne $markers1.Count -or $markers2[0].LastWriteTimeUtc -ne $ts1) {
+            throw 'Expected cached tidy marker to be reused without rewriting on unchanged second run'
+        }
+        Write-RepoFile $r 'native/core/leaf.h' ("$hdr`ninline int LeafVal(int v)`n{`n" +
+            "    char* q = (char*)&v;`n    return q != nullptr ? v : 0;`n}")
+        Invoke-LintCase $r @('-Tidy') 1 @('leaf\.h:\d+: cppcoreguidelines-pro-type-cstyle-cast:')
+    } finally {
+        $env:ATRIUM_TIDY_CACHE_DIR = $prevCacheDir
+    }
+
     Write-Host "Lint regressions passed ($($script:caseCount) cases)."
 } finally {
     $resolved = [IO.Path]::GetFullPath($fixtureRoot)

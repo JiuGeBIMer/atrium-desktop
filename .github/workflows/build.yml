@@ -113,10 +113,19 @@ jobs:
             Move-Item -LiteralPath $tmp -Destination $zip -Force
           }
           "ATRIUM_GTEST_URL=$($zip.Replace('\', '/'))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Cache clang-tidy results
+        if: github.event_name != 'schedule'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/atrium-tidy-cache
+          key: tidy-v1-${{ hashFiles('.clang-tidy') }}-${{ github.sha }}
+          restore-keys: |
+            tidy-v1-${{ hashFiles('.clang-tidy') }}-
       - name: Check localization tables
         shell: pwsh
         run: ./tools/check-localization.ps1
       - name: Test localization validation
+        if: needs.changes.outputs.full == 'true' || needs.changes.outputs.tools == 'true' || needs.changes.outputs.locales == 'true'
         shell: pwsh
         run: ./tools/tests/check-localization.tests.ps1
       - name: Lint (text, native rules, clang-format, clang-tidy, .NET)
@@ -128,6 +137,7 @@ jobs:
           GH_BEFORE: ${{ github.event.before }}
           CHANGES_FULL: ${{ needs.changes.outputs.full }}
           FORCE_FULL: ${{ inputs.force_full }}
+          ATRIUM_TIDY_CACHE_DIR: ${{ github.event_name != 'schedule' && format('{0}/atrium-tidy-cache', runner.temp) || '' }}
         # Normal main pushes and non-full PRs pass a verified -Base (lint.ps1 still escalates to full tidy on global config edits).
         run: |
           $baseArgs = @{}
@@ -153,9 +163,11 @@ jobs:
           ./tools/lint.ps1 -Tidy -DotNet @baseArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Test lint rules
+        if: needs.changes.outputs.full == 'true' || needs.changes.outputs.tools == 'true'
         shell: pwsh
         run: ./tools/tests/lint.tests.ps1
       - name: Test CI change classifier
+        if: needs.changes.outputs.full == 'true' || needs.changes.outputs.tools == 'true'
         shell: pwsh
         run: ./tools/tests/classify-changes.tests.ps1
 

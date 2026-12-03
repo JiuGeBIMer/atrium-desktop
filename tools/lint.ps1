@@ -113,6 +113,36 @@ function Llvm([string]$exe) {
     $candidates | Where-Object { $_ -and (Test-Path $_) -and (& $_ --version) -match "version $llvmMajor\." } | Select-Object -First 1
 }
 
+function Test-SubCmakeNeedsFullRun([string]$Root, [string]$MergeBase, [string[]]$TouchedFiles) {
+    $subCmake = @($TouchedFiles | Where-Object { $_ -match '^native/.+/CMakeLists\.txt$' })
+    if (-not $subCmake.Count) { return $false }
+    $tracked = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in (Invoke-Tool 'git' @('-C', $Root, '-c', 'core.quotepath=false', 'ls-files', '--cached', '--', 'native')).Lines) {
+        if ($p) { [void]$tracked.Add(($p.Replace('\', '/') -replace '^\./', '')) }
+    }
+    $testsDisallowed = 'add_compile_options|add_compile_definitions|target_compile_options|target_compile_definitions|' +
+        'target_include_directories|FetchContent|ATRIUM_GTEST_URL|gtest_force_shared_crt|BUILD_GMOCK|include\(|CMAKE_CXX_'
+    $testsAllowed = '^(?:[A-Za-z0-9_./-]+\.(?:cpp|h)\)?|(?:add_executable|target_link_libraries|gtest_discover_tests|' +
+        'DISCOVERY_MODE|TEST_LIST|EXTRA_ARGS|PROPERTIES|add_custom_command|COMMAND|file\(|set_property)\b.*|\))$'
+    foreach ($rel in $subCmake) {
+        $norm = $rel.Replace('\', '/') -replace '^\./', ''
+        if (-not $tracked.Contains($norm)) { return $true }
+        if ($norm -ne 'native/core/CMakeLists.txt' -and $norm -ne 'native/tests/CMakeLists.txt') { return $true }
+        $diff = (Invoke-Tool 'git' @('-C', $Root, 'diff', '-U0', $MergeBase, '--', $norm)).Lines
+        foreach ($line in $diff) {
+            if ($line -notmatch '^[+-](?![+-]{2})(.*)$') { continue }
+            $txt = $Matches[1].Trim()
+            if (-not $txt -or $txt.StartsWith('#')) { continue }
+            if ($norm -eq 'native/core/CMakeLists.txt') {
+                if ($txt -notmatch '^[A-Za-z0-9_./-]+\.(?:cpp|h|c|rc|manifest)\)?$') { return $true }
+            } else {
+                if ($txt -match $testsDisallowed -or $txt -notmatch $testsAllowed) { return $true }
+            }
+        }
+    }
+    $false
+}
+
 $diffStatus = @()
 $diffNumstat = @()
 $touchedFiles = @()
@@ -146,8 +176,9 @@ if ($Base) {
     })
     $fullConfig = '.clang-tidy', '.clang-format', '.editorconfig', '.gitattributes', 'Directory.Build.props', 'global.json',
         'tools/lint.ps1', 'tools/lint-*.ps1', 'tools/lint-baseline.json', 'tools/check-localization.ps1',
-        'native/CMakeLists.txt', 'native/**/CMakeLists.txt', 'native/CMakePresets.json', '.github/workflows/**'
-    $fullRun = [bool]($touchedFiles | Where-Object { Test-Glob $_ $fullConfig } | Select-Object -First 1)
+        'native/CMakeLists.txt', 'native/CMakePresets.json'
+    $fullRun = [bool]($touchedFiles | Where-Object { Test-Glob $_ $fullConfig } | Select-Object -First 1) -or
+        (Test-SubCmakeNeedsFullRun $Root $mergeBase $touchedFiles)
     if ($fullRun -and ($touchedFiles | Where-Object {
         Test-Glob $_ @('**/*.cs', '**/*.xaml', '**/*.csproj', '.editorconfig', 'Directory.Build.props', 'global.json')
     } | Select-Object -First 1)) { $DotNet = $true }
@@ -629,7 +660,8 @@ $analysed = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::
 if ($Tidy) {
     . (Join-Path $PSScriptRoot 'lint-tidy.ps1')
     Invoke-TidyCheck -Root $Root -Rules $rules -BuildDir $BuildDir -Base $Base -FullRun $fullRun `
-        -TouchedFiles $touchedFiles -Analysed $analysed -Errors $errors -Counts $counts -LlvmMajor $llvmMajor
+        -TouchedFiles $touchedFiles -Analysed $analysed -Errors $errors -Counts $counts -LlvmMajor $llvmMajor `
+        -AllowCache (-not $UpdateBaseline)
 }
 
 # --- C#: the projects built with .editorconfig's style rules and the recommended analyzers as errors ----------
