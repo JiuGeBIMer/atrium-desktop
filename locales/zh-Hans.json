@@ -2,6 +2,8 @@
  "schema": 1,
  "language": "zh-Hans",
  "strings": {
+  "Registry Editor": "注册表编辑器",
+  "Edit the system environment variables": "编辑系统环境变量",
   "Per-app volume on the taskbar": "任务栏应用音量",
   "Scroll on an app icon to change its volume; Ctrl+click mutes it.": "在应用图标上滚动滚轮调节它的音量，Ctrl+单击静音。",
   "Volume change per notch": "每格音量变化",

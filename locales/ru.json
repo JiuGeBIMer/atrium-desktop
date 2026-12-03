@@ -2,6 +2,8 @@
  "schema": 1,
  "language": "ru",
  "strings": {
+  "Registry Editor": "Редактор реестра",
+  "Edit the system environment variables": "Изменение системных переменных среды",
   "Per-app volume on the taskbar": "Громкость приложений на панели задач",
   "Scroll on an app icon to change its volume; Ctrl+click mutes it.": "Прокрутка над значком приложения меняет его громкость; Ctrl+щелчок выключает звук.",
   "Volume change per notch": "Изменение громкости за шаг",

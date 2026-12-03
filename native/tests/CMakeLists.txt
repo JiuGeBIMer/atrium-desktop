@@ -55,6 +55,9 @@ add_executable(atrium_unit_tests
     stage_scroll.cpp
     stage_watch.cpp
     start_menu_sort.cpp
+    system_search.cpp
+    system_search_identity.cpp
+    system_settings_parser.cpp
     taskbar_audio.cpp
     tray_click.cpp
     tray_host_exit.cpp
@@ -87,6 +90,10 @@ gtest_discover_tests(atrium_render_tests
     TEST_LIST atrium_render_tests_LIST
     EXTRA_ARGS --development --data-dir "${CMAKE_CURRENT_BINARY_DIR}/test_data/render"
     PROPERTIES LABELS "render" TIMEOUT 60)
+
+# Read-only probe of this machine's Windows settings and tools catalog (not run by ctest).
+add_executable(system_search_probe system_search_probe.cpp)
+target_link_libraries(system_search_probe PRIVATE atrium_core_lib)
 
 # Opt-in real Core Audio probe (not run by ctest); creates only silent sessions owned by the probe.
 add_executable(taskbar_audio_probe taskbar_audio_probe.cpp)
