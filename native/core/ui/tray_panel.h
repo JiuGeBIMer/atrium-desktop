@@ -125,7 +125,8 @@ private:
     POINT lastAt_{};
     ULONGLONG lastWhen_ = 0;
     bool tracking_ = false;
-    int columns_ = 0; // fixed for one open session, so additions do not reflow existing rows
+    int columns_ = 0; // settled at the first refresh of an open session, so additions do not reflow existing rows
+    bool reflowOnRefresh_ = false; // set when the panel opens: its first refresh may still settle the columns
     RECT anchor_{}, bar_{};
     HWND previous_ = nullptr;
     float radius_ = 30;
