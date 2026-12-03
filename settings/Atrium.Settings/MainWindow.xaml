@@ -301,6 +301,9 @@
                                                     <CheckBox Content="{x:Bind OptionTitle}" IsChecked="{x:Bind OptionOn, Mode=TwoWay}"
                                                               IsEnabled="{x:Bind IsOn, Mode=OneWay}" Visibility="{x:Bind OptionVisibility}"
                                                               ToolTipService.ToolTip="{x:Bind OptionNote}" MinWidth="0" />
+                                                    <CheckBox Content="{x:Bind Option2Title}" IsChecked="{x:Bind Option2On, Mode=TwoWay}"
+                                                              IsEnabled="{x:Bind IsOn, Mode=OneWay}" Visibility="{x:Bind Option2Visibility}"
+                                                              ToolTipService.ToolTip="{x:Bind Option2Note}" MinWidth="0" />
                                                     <ToggleSwitch Style="{StaticResource SwitchStyle}" IsOn="{x:Bind IsOn, Mode=TwoWay}"
                                                                   AutomationProperties.Name="{x:Bind Title, Mode=OneWay}" />
                                                 </StackPanel>
@@ -308,14 +311,6 @@
                                         </DataTemplate>
                                     </ListView.ItemTemplate>
                                 </ListView>
-                            </Border>
-                            <Border Style="{StaticResource GroupStyle}" Margin="0,10,0,0">
-                                <local:ToggleTile x:Name="WeChatReadDbSwitch"
-                                                  Title="Read WeChat local database (experimental)"
-                                                  SwitchName="Read WeChat local database"
-                                                  Toggled="OnWeChatReadDbToggled"
-                                                  Flat="True"
-                                                  Note="Reads WeChat 4.x's local encrypted session and contact databases in memory (read-only) for chat names and message previews, including on WeChat 4.2.1.11+ or when closed to the tray. Decrypted data never touches disk. Off by default." />
                             </Border>
                         </StackPanel>
                     </StackPanel>

@@ -15,8 +15,8 @@
 namespace atrium {
 
 // The menu bar's entries (menuBarItems): Atrium at its left, then those on its right, from the left.
-inline constexpr const wchar_t* kMenuBarItems[] = {L"atrium",  L"settings", L"files",  L"ime",     L"weather", L"bluetooth",
-                                                   L"battery", L"network",  L"search", L"control", L"clock"};
+inline constexpr const wchar_t* kMenuBarItems[] = {L"atrium",    L"settings", L"files",   L"ime",     L"weather",
+                                                   L"bluetooth", L"battery",  L"network", L"control", L"clock"};
 
 // The control centre's optional modules (controlModules), in the settings app's order.
 inline constexpr const wchar_t* kControlModules[] = {L"stage", L"energysaver", L"darkmode", L"hotspot", L"dnd", L"airplane"};

@@ -28,7 +28,7 @@
                         HorizontalAlignment="Right"
                         ToolTipService.ToolTip="Choose them in Launchpad. They sit left of the menu bar's entries as in the tray: an app's tray icon, its red dot for news, its clicks and its menu." />
             </Grid>
-            <Border Style="{StaticResource GroupStyle}">
+            <Border x:Name="MenuBarAppsGroup" x:FieldModifier="internal" Style="{StaticResource GroupStyle}">
                 <Grid>
                     <ListView x:Name="MenuBarAppList" x:FieldModifier="internal" SelectionMode="None" ItemContainerStyle="{StaticResource PinItemStyle}"
                               AutomationProperties.Name="Apps on the menu bar" Padding="0,4,0,4">
@@ -60,10 +60,6 @@
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
-                    <StackPanel x:Name="MenuBarAppsEmpty" x:FieldModifier="internal" Visibility="Collapsed" Padding="24,36,24,36" Spacing="6"
-                                HorizontalAlignment="Center">
-                        <TextBlock Text="No apps on the menu bar" Style="{StaticResource TitleStyle}" HorizontalAlignment="Center" />
-                    </StackPanel>
                 </Grid>
             </Border>
         </StackPanel>

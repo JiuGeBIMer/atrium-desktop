@@ -86,10 +86,10 @@ internal sealed partial class BarSettings
     public string BarEdge { get; set; } = "bottom"; // bottom | top | left | right
     public string StatusStyle { get; set; } = "ring"; // ring | icons (network, volume, battery as on the Windows taskbar)
     public bool MenuBar { get; set; }                        // the menu bar at the top of the main display
-    public string MenuBarStyle { get; set; } = "light";      // light | dark | transparent
+    public string MenuBarStyle { get; set; } = "light";      // light | dark | transparent | system (Windows' light or dark)
     // The menu bar's entries on its right, in this order; kMenuBarItems in native/core/settings.h.
     public static readonly string[] MenuBarItemIds =
-        ["atrium", "settings", "files", "ime", "weather", "bluetooth", "battery", "network", "search", "control", "clock"];
+        ["atrium", "settings", "files", "ime", "weather", "bluetooth", "battery", "network", "control", "clock"];
     public List<string> MenuBarItems { get; set; } = [.. MenuBarItemIds];
     public const int MaxMenuBarApps = 16;
     public List<PinnedApp> MenuBarApps { get; set; } = []; // apps kept on the menu bar, left of its entries

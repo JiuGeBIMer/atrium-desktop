@@ -525,12 +525,6 @@ void InitializeMenuBar(HINSTANCE instance)
     bar.onWifi = control(ControlCenter::Panel::Wifi);
     bar.onBluetooth = control(ControlCenter::Panel::Bluetooth);
     bar.onClock = [](RECT anchor, RECT strip) { TogglePanel(*g_app.calendar, [&] { g_app.calendar->Open(anchor, strip); }); };
-    bar.onSearch = [](RECT anchor, RECT strip) {
-        if (g_app.start->Visible())
-            g_app.start->Close(false);
-        else if (GetTickCount64() - g_app.start->LastClosed() >= 400)
-            g_app.start->Open(strip, anchor, GetForegroundWindow()), g_app.notes->PanelsChanged();
-    };
     bar.onAtrium = [] { OpenSettings(); }; // as macOS's apple menu opens the system's settings
     bar.onApp = OpenKeptApp;
     bar.appIdentity = KeptAppIdentity;
@@ -543,6 +537,12 @@ void InitializeMenuBar(HINSTANCE instance)
     bar.onSettings = [] { // Windows' Settings
         LaunchRequest req;
         req.target = L"ms-settings:";
+        req.kind = LaunchTargetKind::Uri;
+        ShellLaunchAsync(std::move(req));
+    };
+    bar.onWeather = [] { // Windows' Weather (MSN Weather)
+        LaunchRequest req;
+        req.target = L"bingweather:";
         req.kind = LaunchTargetKind::Uri;
         ShellLaunchAsync(std::move(req));
     };

@@ -39,7 +39,7 @@ public sealed partial class MainWindow
         MainMenuBar.AddAppsButton.Click += OnAddMenuBarApps;
         MainMenuBar.MenuBarAppList.ItemsSource = _menuBarApps;
         SideMenuBar.MenuBarSwitch.Toggled += OnMenuBarToggled;
-        foreach (var style in new[] { SideMenuBar.MenuBarLight, SideMenuBar.MenuBarDark, SideMenuBar.MenuBarTransparent })
+        foreach (var style in new[] { SideMenuBar.MenuBarLight, SideMenuBar.MenuBarDark, SideMenuBar.MenuBarTransparent, SideMenuBar.MenuBarSystem })
             style.Checked += OnMenuBarStyleChecked;
         foreach (var tile in SideMenuBar.MenuBarItemTiles.Children.OfType<ToggleTile>())
             tile.Toggled += OnMenuBarItemToggled;
@@ -63,6 +63,7 @@ public sealed partial class MainWindow
         {
             "dark" => SideMenuBar.MenuBarDark,
             "transparent" => SideMenuBar.MenuBarTransparent,
+            "system" => SideMenuBar.MenuBarSystem,
             _ => SideMenuBar.MenuBarLight,
         }).IsChecked = true;
         foreach (var child in SideMenuBar.MenuBarItemTiles.Children)
@@ -78,9 +79,8 @@ public sealed partial class MainWindow
 
     private void RefreshMenuBarApps()
     {
-        bool empty = _menuBarApps.Count == 0;
-        MainMenuBar.MenuBarAppsEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
-        MainMenuBar.MenuBarAppList.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        // No group at all while none is kept: the add button above says what goes there.
+        MainMenuBar.MenuBarAppsGroup.Visibility = _menuBarApps.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void SyncMenuBarApps()
@@ -142,7 +142,6 @@ public sealed partial class MainWindow
     private static string MenuBarGlyph(string id) => id switch
     {
         "bluetooth" => "\uE702",
-        "search" => "\uE721",
         _ => "",
     };
 
@@ -150,6 +149,7 @@ public sealed partial class MainWindow
     {
         if (ContinuousCorners.Original(MainMenuBar.MenuBarStage) is not ImageBrush) MainMenuBar.MenuBarStage.Background = PhotoBrush();
         string style = CurrentSettings.MenuBarStyle;
+        if (style == "system") style = SystemUsesLight() ? "light" : "dark";
         var ink = style == "light" ? Color.FromArgb(220, 0, 0, 0) : Color.FromArgb(240, 255, 255, 255);
         MainMenuBar.MenuBarPreviewStrip.Background = new SolidColorBrush(style switch
         {
@@ -175,6 +175,11 @@ public sealed partial class MainWindow
         foreach (string id in CurrentSettings.MenuBarItems.Where(id => id is not ("atrium" or "settings" or "files")))
             MainMenuBar.MenuBarPreviewRight.Children.Add(MenuBarEntry(id, ink, Label));
     }
+
+    // Windows' taskbar and Start in light mode, as the menu bar's system style follows.
+    private static bool SystemUsesLight() =>
+        Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 1)
+            is not int v || v != 0;
 
     private static FrameworkElement MenuBarEntry(string id, Color ink, Func<string, TextBlock> label)
     {

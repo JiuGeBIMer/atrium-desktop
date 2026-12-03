@@ -311,7 +311,7 @@ internal sealed partial class BarSettings
         s.StatusStyle = statusStyle == "icons" ? "icons" : "ring";
         s.MenuBar = Flag("menuBar", f.MenuBar);
         string menuBarStyle = Str("menuBarStyle", f.MenuBarStyle);
-        s.MenuBarStyle = menuBarStyle is "dark" or "transparent" ? menuBarStyle : "light";
+        s.MenuBarStyle = menuBarStyle is "dark" or "transparent" or "system" ? menuBarStyle : "light";
         var menuBarItems = ReadStringArray(o, "menuBarItems", f.MenuBarItems);
         s.MenuBarItems = [.. MenuBarItemIds.Where(menuBarItems.Contains)];
         // Known modules only, each once, in the order given; the night light module that was is dark mode now.

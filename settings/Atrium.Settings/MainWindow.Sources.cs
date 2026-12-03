@@ -34,8 +34,8 @@ public abstract partial class AppRowVm : INotifyPropertyChanged
     protected void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
-// A notification source: one chat app, or the other apps' Windows notifications; some with an option of their
-// own beside the switch (WeChat's official accounts), to tick only while the source is on.
+// A notification source: one chat app, or the other apps' Windows notifications; some with options of their
+// own beside the switch (WeChat's official accounts and its local database), to tick only while the source is on.
 public sealed partial class SourceVm : AppRowVm
 {
     private readonly Func<BarSettings, bool> _get;
@@ -83,10 +83,27 @@ public sealed partial class SourceVm : AppRowVm
             _owner.SourceChanged();
         }
     }
+    // A second option, after the first.
+    internal Func<BarSettings, bool>? Option2Get { get; init; }
+    internal Action<BarSettings, bool>? Option2Set { get; init; }
+    public string Option2Title { get; init; } = "";
+    public string? Option2Note { get; init => field = string.IsNullOrWhiteSpace(value) ? null : value; }
+    public Visibility Option2Visibility => Option2Get == null ? Visibility.Collapsed : Visibility.Visible;
+    public bool Option2On
+    {
+        get => Option2Get?.Invoke(_owner.CurrentSettings) ?? false;
+        set
+        {
+            if (Option2Set == null || value == Option2On) return;
+            Option2Set(_owner.CurrentSettings, value);
+            _owner.SourceChanged();
+        }
+    }
     internal void Refresh()
     {
         Raise(nameof(IsOn));
         Raise(nameof(OptionOn));
+        Raise(nameof(Option2On));
     }
 }
 
@@ -154,6 +171,11 @@ public sealed partial class MainWindow
                 "No cards for the Official Accounts, Subscriptions and Service Accounts rows of WeChat's chat list. A service account listed as a chat of its own still shows."),
             OptionGet = s => s.WeChatBlockOfficial,
             OptionSet = (s, v) => s.WeChatBlockOfficial = v,
+            Option2Title = Loc.T("Read local database (experimental)"),
+            Option2Note = Loc.T(
+                "Reads WeChat 4.x's local encrypted session and contact databases in memory (read-only) for chat names and message previews, including on WeChat 4.2.1.11+ or when closed to the tray. Decrypted data never touches disk. Off by default."),
+            Option2Get = s => s.WeChatReadDb,
+            Option2Set = (s, v) => s.WeChatReadDb = v,
         });
         _sources.Add(new SourceVm(this, "QQ", "QQ's Windows notifications; when it flashes for a message without one, a card says there is a new message.",
             "\ue8bd", ["QQ.exe"], s => s.NotifyQQ, (s, v) => s.NotifyQQ = v)
@@ -181,21 +203,11 @@ public sealed partial class MainWindow
     {
         _notifyDurationTile?.SetValue(CurrentSettings.NotifyAlways ? 31 : CurrentSettings.NotifyTimeout);
         foreach (var vm in _sources) vm.Refresh();
-        WeChatReadDbSwitch.IsOn = CurrentSettings.WeChatReadDb;
-        WeChatReadDbSwitch.IsEnabled = CurrentSettings.NotifyWeChat || CurrentSettings.BarBadges;
     }
 
     internal void SourceChanged()
     {
         if (_loading) return;
-        WeChatReadDbSwitch.IsEnabled = CurrentSettings.NotifyWeChat || CurrentSettings.BarBadges;
-        Changed();
-    }
-
-    private void OnWeChatReadDbToggled(object sender, RoutedEventArgs e)
-    {
-        if (_loading) return;
-        CurrentSettings.WeChatReadDb = WeChatReadDbSwitch.IsOn;
         Changed();
     }
 

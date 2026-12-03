@@ -56,6 +56,15 @@ UINT RadioNotice() // wParam: a Bluetooth radio is there, lParam: it is on
     return kNotice;
 }
 
+// Windows' taskbar and Start in light mode (Settings > Personalization > Colors), as the system style follows.
+bool SystemUsesLight()
+{
+    DWORD v = 1, size = sizeof(v);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr,
+                 &v, &size);
+    return v != 0;
+}
+
 // SetWindowCompositionAttribute's accent (user32, no header): the acrylic blur behind the window.
 struct AccentPolicy {
     int state;
@@ -118,6 +127,8 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
     const bool appsChanged = apps != apps_;
     const bool changed = style != style_ || items != shownItems_ || appsChanged;
     style_ = style;
+    if (style_ == MenuBarStyle::System)
+        systemLight_ = SystemUsesLight();
     shownItems_ = items;
     if (appsChanged) {
         apps_ = apps;
@@ -145,7 +156,10 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
         UpdateSources();
         Place();
         SetTimer(surface_.Hwnd(), kClockTimer, 1000, nullptr);
-        Log(L"menubar: on (%s)", style_ == MenuBarStyle::Dark ? L"dark" : style_ == MenuBarStyle::Transparent ? L"transparent" : L"light");
+        Log(L"menubar: on (%s%s)", style_ == MenuBarStyle::System ? L"system, " : L"",
+            Look() == MenuBarStyle::Dark        ? L"dark" :
+            Look() == MenuBarStyle::Transparent ? L"transparent" :
+                                                  L"light");
         return;
     }
     if (hook_)
@@ -331,15 +345,17 @@ void MenuBar::UpdateAppBar(bool on)
 // region by region (WM_GLASS_INK), as for the popups: the ink follows it.
 void MenuBar::ApplyBackdrop()
 {
-    const bool transparent = style_ == MenuBarStyle::Transparent;
+    const MenuBarStyle look = Look();
+    const bool transparent = look == MenuBarStyle::Transparent;
     surface_.SetGlassless(!transparent);
     if (transparent) {
         ShapeDip measure{D2D1::RectF(0, 0, float(rect_.right - rect_.left) / scale_, kHeight), 0};
         measure.fade = 1;
         surface_.SetShapes({measure});
     }
-    switch (style_) {
-    case MenuBarStyle::Light: SetAccent(surface_.Hwnd(), kAccentAcrylic, 0x80F0F0F0); break;
+    switch (look) {
+    case MenuBarStyle::Light:
+    case MenuBarStyle::System: SetAccent(surface_.Hwnd(), kAccentAcrylic, 0x80F0F0F0); break;
     case MenuBarStyle::Dark: SetAccent(surface_.Hwnd(), kAccentAcrylic, 0x70201E1E); break;
     case MenuBarStyle::Transparent: SetAccent(surface_.Hwnd(), kAccentDisabled, 0); break;
     }
@@ -393,7 +409,6 @@ void MenuBar::Layout()
     };
     entry(L"clock", std::ceil(TextWidth(clock_, false)) + 2 * kTitlePad);
     entry(L"control", kSlotW);
-    entry(L"search", kSlotW);
     entry(L"network", kSlotW);
     if (status_.battery) // the charge, then the symbol
         entry(L"battery", kBatteryW + 5 + std::ceil(TextWidth(Percent(status_), false) * kPercentPx / kTextPx) + 2 * kTitlePad - 4);
@@ -416,7 +431,7 @@ int MenuBar::ItemAt(POINT px) const
         return -1;
     for (size_t i = 0; i < items_.size(); ++i)
         if (x >= items_[i].left && x < items_[i].right)
-            return int(i);
+            return items_[i].key == L"#battery" ? -1 : int(i); // the charge is only shown
     return -1;
 }
 
@@ -424,21 +439,22 @@ void MenuBar::Paint(Canvas& c)
 {
     // Transparent: the glass's measure decides the ink, region by region (its theme's ink and wash, which
     // Canvas switches where what is behind needs the other). Light and dark: the look decides it.
-    const bool adaptive = style_ == MenuBarStyle::Transparent && !c.panel;
-    const bool light = style_ == MenuBarStyle::Light;
+    const MenuBarStyle look = Look();
+    const bool adaptive = look == MenuBarStyle::Transparent && !c.panel;
+    const bool light = look == MenuBarStyle::Light;
     if (!adaptive) {
         c.ink.dark.clear();
         c.theme = Theme::For(light);
         c.inkDark = light ? 1.f : 0.f;
     }
-    c.halo = style_ == MenuBarStyle::Transparent;
+    c.halo = look == MenuBarStyle::Transparent;
     const D2D1_COLOR_F ink = adaptive ? c.theme.text : light ? Rgba(0x000000, 0.86f) : Rgba(0xFFFFFF, 0.94f);
     // The plate under the pointer (pressed: deeper): a light wash of the ink's opposite (white over light ink).
     D2D1_COLOR_F plate = adaptive ? c.theme.hover : light ? Rgba(0x000000, 0.14f) : Rgba(0xFFFFFF, 0.40f);
     if (adaptive)
         plate.a = std::min(1.f, plate.a * 2.f);
     const float w = float(rect_.right - rect_.left) / scale_;
-    if (style_ != MenuBarStyle::Transparent) // a hairline under the bar, as macOS draws it
+    if (look != MenuBarStyle::Transparent) // a hairline under the bar, as macOS draws it
         c.Fill(D2D1::RectF(0, kHeight - 0.5f, w, kHeight), 0, light ? Rgba(0x000000, 0.08f) : Rgba(0x000000, 0.35f));
     for (size_t i = 0; i < items_.size(); ++i) {
         const Item& it = items_[i];
@@ -505,8 +521,6 @@ void MenuBar::PaintEntry(Canvas& c, const Item& it, D2D1_COLOR_F ink)
         c.Text(clock_, all, kTextPx, ink, DWRITE_FONT_WEIGHT_NORMAL, 1);
     else if (it.key == L"#ime")
         c.Text(ime_, all, kTextPx, ink, DWRITE_FONT_WEIGHT_MEDIUM, 1);
-    else if (it.key == L"#search")
-        c.Glyph(L"\uE721", glyph, kGlyphPx, ink);
     else if (it.key == L"#bluetooth")
         c.Glyph(L"\uE702", glyph, kGlyphPx, btOn_ ? ink : faint);
     else if (it.key == L"#weather") {
@@ -545,6 +559,15 @@ bool MenuBar::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
             UpdateShown();
         }
         return true;
+    }
+    // Windows' light or dark mode changed: the system style turns with it.
+    if (m == WM_SETTINGCHANGE && style_ == MenuBarStyle::System && l && wcscmp(reinterpret_cast<const wchar_t*>(l), L"ImmersiveColorSet") == 0) {
+        if (const bool light = SystemUsesLight(); light != systemLight_) {
+            systemLight_ = light;
+            if (on_)
+                ApplyBackdrop(), surface_.Invalidate();
+        }
+        return false;
     }
     if (m == WeatherNotice() && WeatherNotice()) {
         if (weatherSource_)
@@ -664,10 +687,10 @@ void MenuBar::Press(int index)
         onWifi(anchor, rect_);
     else if (key == L"#bluetooth" && onBluetooth)
         onBluetooth(anchor, rect_);
-    else if ((key == L"#control" || key == L"#battery") && onControl)
+    else if (key == L"#control" && onControl)
         onControl(anchor, rect_);
-    else if (key == L"#search" && onSearch)
-        onSearch(anchor, rect_);
+    else if (key == L"#weather" && onWeather)
+        onWeather();
     else if (key == L"#ime" && onIme)
         onIme();
 }

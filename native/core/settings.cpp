@@ -246,7 +246,7 @@ void NormalizeControlModules(std::vector<std::wstring>& list)
 // at most 16 kept apps.
 void NormalizeMenuBar(std::wstring& style, std::vector<std::wstring>& list, std::vector<PinnedApp>& apps)
 {
-    if (style != L"dark" && style != L"transparent")
+    if (style != L"dark" && style != L"transparent" && style != L"system")
         style = L"light";
     if (apps.size() > 16)
         apps.resize(16);

@@ -1,6 +1,6 @@
 // The menu bar at the top of the main display, after macOS's: Atrium at the left, where macOS has its
 // Apple menu (a click opens Atrium's settings), and on the right the entries chosen in menuBarItems
-// (input method, weather, Bluetooth, battery, network, search, the control centre, the clock), with the
+// (input method, weather, Bluetooth, battery, network, the control centre, the clock), with the
 // apps kept on it (menuBarApps) to their left: an app with a tray icon shows that icon as the tray
 // panel does (its live picture, the red dot while it waits for attention, its clicks and its menu),
 // others their app's icon. An app bar:
@@ -30,11 +30,15 @@ namespace atrium {
 
 struct TrayIcon;
 
-enum class MenuBarStyle { Light, Dark, Transparent };
+// System: light or dark as Windows' own taskbar is (SystemUsesLightTheme), following it as it changes.
+enum class MenuBarStyle { Light, Dark, Transparent, System };
 
 constexpr MenuBarStyle ParseMenuBarStyle(std::wstring_view name)
 {
-    return name == L"dark" ? MenuBarStyle::Dark : name == L"transparent" ? MenuBarStyle::Transparent : MenuBarStyle::Light;
+    return name == L"dark"        ? MenuBarStyle::Dark :
+           name == L"transparent" ? MenuBarStyle::Transparent :
+           name == L"system"      ? MenuBarStyle::System :
+                                    MenuBarStyle::Light;
 }
 
 class MenuBar {
@@ -56,8 +60,8 @@ public:
     RECT EntryRect(const std::wstring& key) const;
 
     // The control centre, or its Wi-Fi or Bluetooth page alone (the network and Bluetooth entries).
-    std::function<void(RECT anchor, RECT bar)> onControl, onWifi, onBluetooth, onClock, onSearch;
-    std::function<void()> onIme, onAtrium, onSettings, onFiles;
+    std::function<void(RECT anchor, RECT bar)> onControl, onWifi, onBluetooth, onClock;
+    std::function<void()> onIme, onAtrium, onSettings, onFiles, onWeather;
     std::function<void(const PinnedApp& app)> onApp; // a kept app: to its window, or started
     // A kept app's program (lower case; empty for a packaged app) and package family (lower case).
     std::function<std::pair<std::wstring, std::wstring>(const PinnedApp& app)> appIdentity;
@@ -100,7 +104,9 @@ private:
     bool on_ = false;
     bool shown_ = false;     // on screen (not stepped aside for a full-screen app)
     bool fullScreen_ = false; // ABN_FULLSCREENAPP
-    MenuBarStyle style_ = MenuBarStyle::Light;
+    MenuBarStyle style_ = MenuBarStyle::Light; // as chosen
+    bool systemLight_ = true;                  // Windows' theme, for MenuBarStyle::System
+    MenuBarStyle Look() const { return style_ != MenuBarStyle::System ? style_ : systemLight_ ? MenuBarStyle::Light : MenuBarStyle::Dark; }
     std::vector<std::wstring> shownItems_;
     bool appBar_ = false;
     RECT rect_{};    // screen px
