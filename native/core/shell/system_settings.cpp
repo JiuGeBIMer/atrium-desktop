@@ -230,7 +230,8 @@ bool EndSettingsElement(IXmlReader* reader, SettingsXmlState& state, const Setti
 
 } // namespace
 
-std::vector<CatalogApp> ReadSettingsXml(IStream* stream, const SettingNames& names, const std::wstring& windowsDirectory)
+std::vector<CatalogApp> ReadSettingsXml(IStream* stream, const SettingNames& names, const std::wstring& windowsDirectory,
+                                        std::map<std::wstring, std::wstring>* pages)
 {
     winrt::com_ptr<IXmlReader> reader;
     if (!stream || FAILED(CreateXmlReader(__uuidof(IXmlReader), reader.put_void(), nullptr)))
@@ -259,11 +260,14 @@ std::vector<CatalogApp> ReadSettingsXml(IStream* stream, const SettingNames& nam
     }
     if (FAILED(result))
         return {};
+    if (pages)
+        for (const auto& [page, named] : state.pages)
+            (*pages)[page] = named.second;
     PageApps(state);
     return std::move(state.apps);
 }
 
-std::vector<CatalogApp> ReadWindowsSettings()
+std::vector<CatalogApp> ReadWindowsSettings(std::map<std::wstring, std::wstring>* pages)
 {
     wchar_t directory[MAX_PATH]{};
     const UINT length = GetWindowsDirectoryW(directory, MAX_PATH);
@@ -283,7 +287,7 @@ std::vector<CatalogApp> ReadWindowsSettings()
         winrt::com_ptr<IStream> stream;
         if (FAILED(SHCreateStreamOnFileEx(file.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, stream.put())))
             continue;
-        auto apps = ReadSettingsXml(stream.get(), names, windowsDirectory);
+        auto apps = ReadSettingsXml(stream.get(), names, windowsDirectory, pages);
         if (!apps.empty()) {
             Log(L"catalog: read %zu settings (%zu active index entries) from %s", apps.size(), names.entries.size(), file.c_str());
             return apps;

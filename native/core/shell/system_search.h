@@ -20,6 +20,8 @@ std::wstring SystemSearchIconTarget(const CatalogApp& app);
 std::wstring MainSettingsAliases(std::wstring_view page);
 // A settings page's public ms-settings: URI, or empty when it has none (such a page is not offered).
 std::wstring SettingsPageUri(std::wstring_view page);
+// Every page given a public URI (kSettingsPages), for system_search_probe's maintenance report.
+std::vector<std::wstring> SettingsPagesWithUri();
 bool IsPrimarySystemSearchApp(const CatalogApp& app);
 void DeduplicateSystemSearchResults(std::vector<CatalogApp>& apps);
 // A hidden result also hides its equivalent system aliases, including aliases
@@ -34,7 +36,9 @@ struct SettingNames {
     std::map<std::wstring, std::vector<std::wstring>> entries;
 };
 SettingNames ReadSettingNames();
-std::vector<CatalogApp> ReadSettingsXml(IStream* stream, const SettingNames& names, const std::wstring& windowsDirectory);
-std::vector<CatalogApp> ReadWindowsSettings();
+// pages, when given, receives every settings page Windows indexes and names (with or without a public URI).
+std::vector<CatalogApp> ReadSettingsXml(IStream* stream, const SettingNames& names, const std::wstring& windowsDirectory,
+                                        std::map<std::wstring, std::wstring>* pages = nullptr);
+std::vector<CatalogApp> ReadWindowsSettings(std::map<std::wstring, std::wstring>* pages = nullptr);
 } // namespace system_search_detail
 } // namespace atrium

@@ -191,6 +191,14 @@ std::wstring MainSettingsAliases(std::wstring_view page)
     return found ? std::wstring(found->aliases) : std::wstring();
 }
 
+std::vector<std::wstring> SettingsPagesWithUri()
+{
+    std::vector<std::wstring> pages;
+    for (const SettingsPage& entry : kSettingsPages)
+        pages.emplace_back(entry.page);
+    return pages;
+}
+
 std::wstring SettingsPageUri(std::wstring_view page)
 {
     const SettingsPage* found = FindSettingsPage(page);
