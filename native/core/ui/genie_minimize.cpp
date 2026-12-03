@@ -127,10 +127,13 @@ bool CoversMonitor(const RECT& frame)
     return frame.left <= m.left && frame.top <= m.top && frame.right >= m.right && frame.bottom >= m.bottom;
 }
 
+// An app's own window that can go down: no minimize box asked for, as apps drawing their own title bar
+// (WeChat, WeCom) minimize from their own button; the genie pours only on an actual minimize anyway.
 bool Minimizable(HWND h)
 {
     const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
-    return h && IsWindowVisible(h) && !IsIconic(h) && (style & WS_MINIMIZEBOX) && (style & WS_CAPTION) == WS_CAPTION && !GetWindow(h, GW_OWNER);
+    const LONG_PTR exStyle = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    return h && IsWindowVisible(h) && !IsIconic(h) && (style & WS_CAPTION) == WS_CAPTION && !(exStyle & WS_EX_TOOLWINDOW) && !GetWindow(h, GW_OWNER);
 }
 
 void PaintGenieSoftwareFlight(Canvas& c, const RECT& origin, const std::wstring& key, const WindowPicture& pic, const RECT& from, const RECT& to, float t,
