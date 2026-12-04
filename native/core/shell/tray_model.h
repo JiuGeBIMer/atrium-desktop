@@ -114,15 +114,18 @@ inline bool IconMatchesTrustedExe(const TrayIcon& icon, const std::wstring& lowe
     return icon.trustedIdentity && !icon.exe.empty() && FoldCase(icon.exe) == lowerExe;
 }
 
-inline const TrayIcon* SelectOpenExistingIcon(const std::vector<TrayIcon>& current, const std::wstring& lowerExe, DWORD preferredPid)
+inline const TrayIcon* SelectOpenExistingIcon(const std::vector<TrayIcon>& current, const std::wstring& lowerExe, DWORD preferredPid, bool allowOtherPid = true)
 {
     const TrayIcon* chosen = nullptr;
     for (const TrayIcon& icon : current) {
         if (!IconMatchesTrustedExe(icon, lowerExe))
             continue;
-        if (!chosen || (!chosen->flashing && icon.flashing) || (preferredPid && icon.pid == preferredPid)) {
+        const DWORD iconPid = icon.pid ? icon.pid : tray::RecordPid(icon.recordId);
+        if (preferredPid && !allowOtherPid && iconPid != preferredPid)
+            continue;
+        if (!chosen || (!chosen->flashing && icon.flashing) || (preferredPid && iconPid == preferredPid)) {
             chosen = &icon;
-            if (preferredPid && icon.pid == preferredPid)
+            if (preferredPid && iconPid == preferredPid)
                 break;
         }
     }
@@ -308,7 +311,7 @@ public:
     // True while the physical pointer right-click fallback is moving the cursor.
     static bool SyntheticPointerInFlight() { return tray::g_pointerInFlight; }
     // Opens an existing background session; false when the app is not in the tray/running.
-    bool OpenExisting(const std::wstring& exe, DWORD preferredPid = 0);
+    bool OpenExisting(const std::wstring& exe, DWORD preferredPid = 0, bool allowOtherPid = true);
     // Activates a known tray icon and permits program-wake fallback when no UI window shows.
     bool OpenIcon(const TrayIcon& icon);
     // The tray host (setting `trayHost`): the apps' icons as they send them, clicked with

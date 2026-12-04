@@ -37,6 +37,9 @@ struct NoticeActionEnv {
     void (*openSettings)(const wchar_t* page) = nullptr;
 };
 bool RunNoticeAction(const NoticeActionEnv& env, const Notice& n);
-void WithdrawForegroundMessenger(MessengerAlerts& alerts, Notifications* notes);
+bool IsMessengerMainWindow(HWND h, Messenger m);
+bool HasOtherMessengerMainPid(Messenger m, DWORD pid, const TrayModel* tray = nullptr, const TaskModel* tasks = nullptr, const WeChatSource* wechat = nullptr);
+bool WithdrawForegroundMessenger(MessengerAlerts& alerts, Notifications* notes, MessengerBadgeTracker* badges = nullptr, WeChatSource* wechat = nullptr,
+                                 const TrayModel* tray = nullptr, const TaskModel* tasks = nullptr);
 Notice BuildMessengerCardNotice(Messenger m, DWORD pid, const MessengerSourceMeta& meta);
 } // namespace atrium

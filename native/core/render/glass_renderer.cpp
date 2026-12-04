@@ -189,8 +189,8 @@ void GlassRenderer::CreateOffscreenTarget()
 
 GlassRenderer::GlassRenderer(Gpu gpu, HWND hwnd, int width, int height, bool topmost, bool overlay, bool alignedBackdrop)
     : gpu_(std::move(gpu)),
-      w_(width),
-      h_(height),
+      w_(std::max(1, width)),
+      h_(std::max(1, height)),
       alignedBackdrop_(alignedBackdrop),
       sync_(0) // composition swap chains sync to DWM vblank without blocking in Present(1, 0)
 {
@@ -212,21 +212,29 @@ GlassRenderer::GlassRenderer(Gpu gpu, HWND hwnd, int width, int height, bool top
     Check(paced->SetMaximumFrameLatency(1));
     waitable_ = paced->GetFrameLatencyWaitableObject(); // NOLINT(cppcoreguidelines-prefer-member-initializer): made with the swap chain
 
-    auto dxgi = gpu_.device.as<IDXGIDevice>();
-    Check(DCompositionCreateDevice(dxgi.get(), IID_PPV_ARGS(dcomp_.put())));
-    Check(dcomp_->CreateTargetForHwnd(hwnd, topmost, target_.put()));
-    Check(dcomp_->CreateVisual(visual_.put()));
-    Check(visual_->SetContent(swap_.get()));
-    Check(target_->SetRoot(visual_.get()));
-    Check(dcomp_->Commit());
+    try {
+        auto dxgi = gpu_.device.as<IDXGIDevice>();
+        Check(DCompositionCreateDevice(dxgi.get(), IID_PPV_ARGS(dcomp_.put())));
+        Check(dcomp_->CreateTargetForHwnd(hwnd, topmost, target_.put()));
+        Check(dcomp_->CreateVisual(visual_.put()));
+        Check(visual_->SetContent(swap_.get()));
+        Check(target_->SetRoot(visual_.get()));
+        Check(dcomp_->Commit());
 
-    CreateSizeDependent();
+        CreateSizeDependent();
+    } catch (const winrt::hresult_error&) {
+        if (waitable_) {
+            CloseHandle(waitable_);
+            waitable_ = nullptr;
+        }
+        throw;
+    }
 }
 
 GlassRenderer::GlassRenderer(Offscreen, Gpu gpu, int width, int height, bool overlay, bool alignedBackdrop)
     : gpu_(std::move(gpu)),
-      w_(width),
-      h_(height),
+      w_(std::max(1, width)),
+      h_(std::max(1, height)),
       alignedBackdrop_(alignedBackdrop),
       sync_(0)
 {
@@ -326,6 +334,8 @@ void GlassRenderer::CreateSizeDependent()
 
 void GlassRenderer::Resize(int width, int height)
 {
+    width = std::max(1, width);
+    height = std::max(1, height);
     if (width == w_ && height == h_)
         return;
     w_ = width;

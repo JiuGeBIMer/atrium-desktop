@@ -794,6 +794,78 @@ TEST(DisplaySettingsTest, WidgetStackingMinimize)
     EXPECT_TRUE(p.after == chrome.hwnd && p.aboveDesktop == std::vector<HWND>{chrome.hwnd}) << "hidden topmost window ends the candidates";
 }
 
+TEST(DisplaySettingsTest, WidgetRestackFilteringAndNoOpOrder)
+{
+    const RECT mon1{0, 0, 2560, 1440};
+    const StackWindow bar = MakeStackWin(1, L"AtriumBar", mon1, false, true);
+    StackWindow notepad = MakeStackWin(2, L"Notepad", mon1);
+    StackWindow popup = MakeStackWin(3, L"Microsoft.UI.Content.PopupWindowSiteBridge", mon1);
+    popup.owned = true;
+    StackWindow widget = MakeStackWin(4, L"AtriumSurface", mon1);
+    widget.widget = true;
+    StackWindow progman = MakeStackWin(5, L"Progman", mon1, false);
+    StackWindow sentinel{reinterpret_cast<HWND>(6), L"AtriumWidgetsLayerHelper", {}};
+    progman.hasDefView = sentinel.sentinel = true;
+
+    // #325: transient owned popups, tool windows, topmost windows, click-through layers, and Atrium's own windows do not retrigger Restack on
+    // SHOW/HIDE/UNCLOAKED.
+    EXPECT_FALSE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_SHOW, false, false, false, true, false)) << "owned WinUI popup SHOW must not trigger restack";
+    EXPECT_FALSE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_HIDE, false, false, true, false, false)) << "tool window HIDE must not trigger restack";
+    EXPECT_FALSE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_UNCLOAKED, false, true, false, false, false))
+        << "topmost window UNCLOAKED must not trigger restack";
+    EXPECT_FALSE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_SHOW, false, false, false, false, true))
+        << "click-through overlay SHOW must not trigger restack";
+    EXPECT_FALSE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_SHOW, true, false, false, false, false)) << "our own window SHOW ignored";
+    EXPECT_TRUE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_SHOW, false, false, false, false, false)) << "top-level app window SHOW triggers restack";
+    EXPECT_TRUE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_CLOAKED, false, false, false, false, false)) << "top-level app window CLOAKED triggers restack";
+    EXPECT_TRUE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_SHOW, false, false, true, false, false, true))
+        << "toolwindow SHOW while in show-desktop triggers restack";
+    EXPECT_FALSE(ShouldWidgetWinEventTriggerRestack(EVENT_OBJECT_SHOW, false, false, false, false, true, true))
+        << "click-through layer SHOW in show-desktop still ignored";
+    EXPECT_TRUE(ShouldWidgetWinEventTriggerRestack(EVENT_SYSTEM_FOREGROUND, false, false, false, true, false)) << "foreground switch still triggers restack";
+
+    // alreadyOrdered avoids redundant SetWindowPos churn when widgets already sit directly above Progman.
+    const auto ordered = ComputeWidgetStackPlan({bar, notepad, popup, widget, progman, sentinel}, mon1, notepad.hwnd, false, false);
+    EXPECT_TRUE(ordered.alreadyOrdered && ordered.sentinelAtBottom) << "widgets between apps/popups and Progman need no restack";
+
+    const auto aboveApp = ComputeWidgetStackPlan({bar, widget, notepad, progman, sentinel}, mon1, notepad.hwnd, false, false);
+    EXPECT_FALSE(aboveApp.alreadyOrdered) << "widget above app requires restack";
+
+    const auto belowDesktop = ComputeWidgetStackPlan({bar, notepad, progman, widget, sentinel}, mon1, notepad.hwnd, false, false);
+    EXPECT_FALSE(belowDesktop.alreadyOrdered) << "widget below Progman requires restack";
+
+    StackWindow topmostWidget = widget;
+    topmostWidget.topmost = true;
+    const auto wrongTopmost = ComputeWidgetStackPlan({bar, notepad, topmostWidget, progman, sentinel}, mon1, notepad.hwnd, false, false);
+    EXPECT_FALSE(wrongTopmost.alreadyOrdered) << "topmost widget during normal mode requires restack";
+}
+
+TEST(DisplaySettingsTest, WidgetLocationSettingsRoundTrip)
+{
+    Settings defaults, parsed;
+    EXPECT_EQ(defaults.widgetLocationMode, L"auto") << "widgetLocationMode defaults to auto";
+    EXPECT_TRUE(Settings::FromJson(LR"({})", Settings{}, parsed) && parsed.widgetLocationMode == L"auto" && parsed.widgetLocationCity.empty())
+        << "empty JSON keeps auto location default";
+
+    Settings manual;
+    manual.widgetLocationMode = L"manual";
+    manual.widgetLocationCountry = L"China";
+    manual.widgetLocationRegion = L"Jiangsu";
+    manual.widgetLocationCity = L"Nanjing";
+    manual.widgetLocationCoords = L"32.0603,118.7969";
+    manual.widgetLocationTimezone = L"China Standard Time";
+    ASSERT_TRUE(Settings::FromJson(manual.ToJson(), Settings{}, parsed)) << "manual location JSON parses";
+    EXPECT_EQ(parsed.widgetLocationMode, L"manual");
+    EXPECT_EQ(parsed.widgetLocationCountry, L"China");
+    EXPECT_EQ(parsed.widgetLocationRegion, L"Jiangsu");
+    EXPECT_EQ(parsed.widgetLocationCity, L"Nanjing");
+    EXPECT_EQ(parsed.widgetLocationCoords, L"32.0603,118.7969");
+    EXPECT_EQ(parsed.widgetLocationTimezone, L"China Standard Time");
+
+    EXPECT_TRUE(Settings::FromJson(LR"({"widgetLocationMode":"__bad__"})", manual, parsed) && parsed.widgetLocationMode == L"auto")
+        << "unknown widgetLocationMode resets to auto";
+}
+
 TEST(DisplaySettingsTest, NotificationWithdrawAndMerge)
 {
     Settings defaults;

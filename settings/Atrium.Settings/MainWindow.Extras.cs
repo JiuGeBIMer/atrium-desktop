@@ -1,5 +1,7 @@
+using System.Collections.ObjectModel;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -23,8 +25,10 @@ public sealed partial class MainWindow
     private ModuleScene? _npScene, _stScene, _lpScene;
     private ToggleTile? _launchpadSwitch, _lpHideLabelsSwitch, _npSwitch, _npPausedSwitch, _stSwitch;
     private SegmentTrack? _lpLayout, _lpMaterial, _npMotion, _npRhythm, _stLayout, _stMax;
-    private StackPanel? _stList, _stFileList;
-    private TextBlock? _stCount, _stFileCount;
+    private StackItemsGroup? _stFoldersGroup, _stFilesGroup;
+    private readonly ObservableCollection<StackItemVm> _stFolderVms = [];
+    private readonly ObservableCollection<StackItemVm> _stFileVms = [];
+    private readonly Dictionary<string, ImageSource?> _stackIconCache = new(StringComparer.OrdinalIgnoreCase);
 
     private StackPanel ExtrasPage(int page)
     {
@@ -151,21 +155,19 @@ public sealed partial class MainWindow
     }
 
     // The folders and files, under the picture as the taskbar's pinned apps are under theirs: a
-    // title with the count and the buttons that add, then the list in a group.
-    private StackPanel BuildStacksGroup(bool isFile)
+    // title with the count and the buttons that add, then the reorderable list in a group.
+    private StackItemsGroup BuildStacksGroup(bool isFile)
     {
-        var res = Application.Current.Resources;
-        var list = new StackPanel { Padding = new Thickness(0, 4, 0, 4) };
-        var count = new TextBlock { Style = (Style)res["FootnoteStyle"], VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
-        if (isFile) (_stFileList, _stFileCount) = (list, count);
-        else (_stList, _stCount) = (list, count);
-        var buttons = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Children = { count },
-        };
+        var vms = isFile ? _stFileVms : _stFolderVms;
+        var group = new StackItemsGroup();
+        string title = isFile ? Loc.T("Files") : Loc.T("Folders");
+        group.TitleText.Text = title;
+        AutomationProperties.SetName(group.ItemsList, title);
+        group.AddButton.Content = isFile ? Loc.T("Add files…") : Loc.T("Add folder…");
+        group.EmptyTitleText.Text = isFile ? Loc.T("No files yet") : Loc.T("No folders yet");
+        group.EmptyNoteText.Text = isFile
+            ? Loc.T("Choose documents or other files with Add files….")
+            : Loc.T("Choose one with Add folder…, or pick a common folder such as Downloads.");
         if (!isFile)
         {
             var places = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
@@ -176,21 +178,15 @@ public sealed partial class MainWindow
                 item.Click += (_, _) => AddStackPaths([path], isFile: false);
                 places.Items.Add(item);
             }
-            buttons.Children.Add(new DropDownButton { Content = Loc.T("Common folders"), Flyout = places });
+            group.ExtraButtonHost.Content = new DropDownButton { Content = Loc.T("Common folders"), Flyout = places };
+            group.ExtraButtonHost.Visibility = Visibility.Visible;
         }
-        var add = new Button { Content = isFile ? Loc.T("Add files…") : Loc.T("Add folder…"), Style = (Style)res["PrimaryButtonStyle"] };
-        add.Click += async (_, _) => await PickStackAsync(isFile);
-        buttons.Children.Add(add);
-        var title = new TextBlock
-        {
-            Text = isFile ? Loc.T("Files") : Loc.T("Folders"),
-            Style = (Style)res["SectionStyle"],
-            Margin = new Thickness(4, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var header = new Grid { Margin = new Thickness(0, 0, 0, 10), Children = { title, buttons } };
-        var group = new Border { Style = (Style)res["GroupStyle"], Child = list };
-        return new StackPanel { Margin = new Thickness(0, 16, 0, 0), Children = { header, group } };
+        group.ItemsList.ItemsSource = vms;
+        group.AddClicked += async (_, _) => await PickStackAsync(isFile);
+        group.ItemsDragCompleted += (_, _) => OnStackDragCompleted(isFile);
+        if (isFile) _stFilesGroup = group;
+        else _stFoldersGroup = group;
+        return group;
     }
 
     private static (string Name, string Path)[] KnownStackFolders()
@@ -285,42 +281,113 @@ public sealed partial class MainWindow
 
     private List<string> StackItems(bool isFile) => isFile ? CurrentSettings.FolderStackFiles : CurrentSettings.FolderStacks;
 
+    private ObservableCollection<StackItemVm> StackVms(bool isFile) => isFile ? _stFileVms : _stFolderVms;
+
+    private StackItemsGroup? StackGroup(bool isFile) => isFile ? _stFilesGroup : _stFoldersGroup;
+
     private void FillStackList(bool isFile)
     {
-        var list = isFile ? _stFileList : _stList;
-        if (list == null) return;
-        list.Children.Clear();
+        var group = StackGroup(isFile);
+        if (group == null) return;
         var items = StackItems(isFile);
-        var count = isFile ? _stFileCount : _stCount;
-        count?.Text = items.Count == 0 ? "" : Loc.F("{0} of 32", items.Count);
-        if (items.Count == 0)
+        var vms = StackVms(isFile);
+        if (!vms.Select(v => v.FullPath).SequenceEqual(items))
         {
-            var res = Application.Current.Resources;
-            list.Children.Add(new StackPanel
+            vms.Clear();
+            foreach (string path in items)
             {
-                Padding = new Thickness(24, 36, 24, 36),
-                Spacing = 6,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = isFile ? Loc.T("No files yet") : Loc.T("No folders yet"),
-                        Style = (Style)res["TitleStyle"],
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                    },
-                    new TextBlock
-                    {
-                        Text = isFile
-                            ? Loc.T("Choose documents or other files with Add files….")
-                            : Loc.T("Choose one with Add folder…, or pick a common folder such as Downloads."),
-                        Style = (Style)res["RowNoteStyle"], TextAlignment = TextAlignment.Center, MaxWidth = 360,
-                    },
-                },
-            });
-            return;
+                bool showAsFile = IsStackFile(path, isFile);
+                string name = StackItemName(path, showAsFile);
+                var vm = new StackItemVm(
+                    path,
+                    name.Length > 0 ? name : path,
+                    showAsFile,
+                    (item, delta) => MoveStackItem(item, delta, isFile),
+                    item => RemoveStackItem(item, isFile));
+                vms.Add(vm);
+                if (showAsFile)
+                    _ = LoadStackVmIconAsync(vm);
+            }
         }
-        for (int i = 0; i < items.Count; i++) list.Children.Add(StackRow(i, items[i], items.Count, isFile));
+        RefreshStackList(isFile);
+    }
+
+    private void RefreshStackList(bool isFile)
+    {
+        var group = StackGroup(isFile);
+        if (group == null) return;
+        var vms = StackVms(isFile);
+        for (int i = 0; i < vms.Count; i++)
+            vms[i].SetPosition(i, vms.Count);
+        bool empty = vms.Count == 0;
+        group.EmptyPanel.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        group.ItemsList.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        group.CountText.Text = Loc.F("{0} of 32", vms.Count);
+    }
+
+    private void SyncStackList(bool isFile)
+    {
+        var items = StackItems(isFile);
+        items.Clear();
+        foreach (var vm in StackVms(isFile))
+            items.Add(vm.FullPath);
+        RefreshStackList(isFile);
+        Changed();
+    }
+
+    private void MoveStackItem(StackItemVm vm, int delta, bool isFile)
+    {
+        var vms = StackVms(isFile);
+        int index = vms.IndexOf(vm), to = index + delta;
+        if (index < 0 || to < 0 || to >= vms.Count) return;
+        vms.Move(index, to);
+        SyncStackList(isFile);
+        var group = StackGroup(isFile);
+        if (group != null)
+            FocusRowButton(group.ItemsList, vm, delta < 0 ? "up" : "down");
+    }
+
+    private void RemoveStackItem(StackItemVm vm, bool isFile)
+    {
+        var vms = StackVms(isFile);
+        int index = vms.IndexOf(vm);
+        if (index < 0) return;
+        vms.RemoveAt(index);
+        SyncStackList(isFile);
+        var group = StackGroup(isFile);
+        if (group != null && vms.Count > 0)
+            FocusRowButton(group.ItemsList, vms[Math.Min(index, vms.Count - 1)], "remove");
+    }
+
+    private void OnStackDragCompleted(bool isFile)
+    {
+        var vms = StackVms(isFile);
+        var items = StackItems(isFile);
+        if (vms.Select(v => v.FullPath).SequenceEqual(items)) return;
+        SyncStackList(isFile);
+    }
+
+    private async Task LoadStackVmIconAsync(StackItemVm vm)
+    {
+        if (vm.FullPath.Length == 0) return;
+        if (!_stackIconCache.TryGetValue(vm.FullPath, out var source))
+        {
+            var img = await ShellIcons.LoadAsync(vm.FullPath, 96);
+            if (_updatesClosed || _session.Closed ||
+                (!StackVms(isFile: true).Contains(vm) && !StackVms(isFile: false).Contains(vm)))
+            {
+                return;
+            }
+            if (img != null)
+            {
+                var bmp = new WriteableBitmap(img.Width, img.Height);
+                using (var stream = bmp.PixelBuffer.AsStream()) stream.Write(img.Bgra, 0, img.Bgra.Length);
+                bmp.Invalidate();
+                source = bmp;
+                _stackIconCache[vm.FullPath] = source;
+            }
+        }
+        if (source != null) vm.Icon = source;
     }
 
     internal static bool IsStackFile(string path, bool defaultIsFile)
@@ -355,7 +422,7 @@ public sealed partial class MainWindow
             return;
         }
         picture.Tag = path;
-        if (_iconCache.TryGetValue(path, out var cached))
+        if (_stackIconCache.TryGetValue(path, out var cached))
         {
             picture.Source = cached;
             picture.Visibility = Visibility.Visible;
@@ -369,16 +436,17 @@ public sealed partial class MainWindow
 
     private async Task LoadStackFileIconAsync(string path, Image picture, TextBlock glyph)
     {
-        if (!_iconCache.TryGetValue(path, out var source))
+        if (!_stackIconCache.TryGetValue(path, out var source))
         {
             var img = await ShellIcons.LoadAsync(path, 96);
+            if (_updatesClosed || _session.Closed) return;
             if (img != null)
             {
                 var bmp = new WriteableBitmap(img.Width, img.Height);
                 using (var stream = bmp.PixelBuffer.AsStream()) stream.Write(img.Bgra, 0, img.Bgra.Length);
                 bmp.Invalidate();
                 source = bmp;
-                _iconCache[path] = source;
+                _stackIconCache[path] = source;
             }
         }
         if (source != null && picture.Tag as string == path)
@@ -387,77 +455,6 @@ public sealed partial class MainWindow
             picture.Visibility = Visibility.Visible;
             glyph.Visibility = Visibility.Collapsed;
         }
-    }
-
-    // A folder or file as a pinned app's row: its icon, its name over its path, and up, down and remove.
-    private Grid StackRow(int index, string path, int count, bool isFile)
-    {
-        var res = Application.Current.Resources;
-        var row = new Grid { Padding = new Thickness(14, 8, 10, 8), ColumnSpacing = 14, MinHeight = 60 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        bool showAsFile = IsStackFile(path, isFile);
-        var symbol = new TextBlock
-        {
-            FontFamily = new FontFamily("Segoe UI Emoji"),
-            FontSize = 28,
-            TextAlignment = TextAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var picture = new Image { Width = 32, Height = 32, Stretch = Stretch.Uniform, Visibility = Visibility.Collapsed };
-        var icon = new Grid { Width = 40, Height = 40, VerticalAlignment = VerticalAlignment.Center, Children = { symbol, picture } };
-        SetStackItemIcon(path, showAsFile, picture, symbol);
-        string name = StackItemName(path, showAsFile);
-        var text = new StackPanel
-        {
-            VerticalAlignment = VerticalAlignment.Center,
-            Spacing = 1,
-            Children =
-            {
-                new TextBlock
-                {
-                    Text = name.Length > 0 ? name : path, Style = (Style)res["RowTitleStyle"],
-                    TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
-                },
-                new TextBlock
-                {
-                    Text = path, Style = (Style)res["FootnoteStyle"], TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
-                },
-            },
-        };
-        ToolTipService.SetToolTip(text, path);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (glyph, label, move, size) in new[] { ("\uE70E", "Move up", -1, 13), ("\uE70D", "Move down", 1, 13), ("\uE711", "Remove", 0, 12) })
-        {
-            var button = new Button
-            {
-                Style = (Style)res["IconButtonStyle"],
-                Content = new FontIcon { Glyph = glyph, FontSize = size },
-                IsEnabled = move == 0 || (index + move >= 0 && index + move < count),
-            };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, Loc.T(label));
-            ToolTipService.SetToolTip(button, Loc.T(label));
-            button.Click += (_, _) => EditStack(index, move, isFile);
-            buttons.Children.Add(button);
-        }
-        Grid.SetColumn(text, 1);
-        Grid.SetColumn(buttons, 2);
-        row.Children.Add(icon);
-        row.Children.Add(text);
-        row.Children.Add(buttons);
-        return row;
-    }
-
-    // move: -1 up, 1 down, 0 remove.
-    private void EditStack(int index, int move, bool isFile)
-    {
-        var items = StackItems(isFile);
-        if (index < 0 || index >= items.Count) return;
-        if (move == 0) items.RemoveAt(index);
-        else if (index + move >= 0 && index + move < items.Count) (items[index], items[index + move]) = (items[index + move], items[index]);
-        FillStackList(isFile);
-        Changed();
     }
 
     private static string NormalizeStackPath(string path, bool isFile)

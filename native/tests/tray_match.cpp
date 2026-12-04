@@ -730,4 +730,28 @@ TEST(TrayMatchTest, OverflowSupplementAndTitleRules)
     EXPECT_EQ(Title(L" \r\n Steam \r\n status"), L"Steam") << "tooltip first line";
 }
 
+TEST(TrayMatchTest, SelectOpenExistingIconStrictPid)
+{
+    atrium::TrayIcon b;
+    b.exe = L"C:\\WeChat\\WeChat.exe";
+    b.pid = 200;
+    b.trustedIdentity = true;
+    b.flashing = true;
+
+    std::vector<atrium::TrayIcon> icons{b};
+    EXPECT_EQ(atrium::tray_detail::SelectOpenExistingIcon(icons, L"c:\\wechat\\wechat.exe", 100, false), nullptr);
+    EXPECT_EQ(atrium::tray_detail::SelectOpenExistingIcon(icons, L"c:\\wechat\\wechat.exe", 100, true), icons.data());
+
+    atrium::TrayIcon a;
+    a.exe = L"C:\\WeChat\\WeChat.exe";
+    a.pid = 100;
+    a.trustedIdentity = true;
+    a.flashing = false;
+    icons.push_back(a);
+
+    const atrium::TrayIcon* strictPicked = atrium::tray_detail::SelectOpenExistingIcon(icons, L"c:\\wechat\\wechat.exe", 100, false);
+    ASSERT_NE(strictPicked, nullptr);
+    EXPECT_EQ(strictPicked->pid, 100u);
+}
+
 } // namespace

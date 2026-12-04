@@ -112,6 +112,12 @@ internal sealed partial class BarSettings
             ["stageScrollWrap"] = StageScrollWrap,
             ["stageNotFullscreen"] = StageNotFullscreen,
             ["widgetMaterial"] = WidgetMaterial,
+            ["widgetLocationMode"] = WidgetLocationMode,
+            ["widgetLocationCountry"] = WidgetLocationCountry,
+            ["widgetLocationRegion"] = WidgetLocationRegion,
+            ["widgetLocationCity"] = WidgetLocationCity,
+            ["widgetLocationCoords"] = WidgetLocationCoords,
+            ["widgetLocationTimezone"] = WidgetLocationTimezone,
             ["hideTaskbar"] = HideTaskbar,
             ["hideTaskbarKeepWindow"] = HideTaskbarKeepWindow,
             ["genieMinimize"] = GenieMinimize,
@@ -270,6 +276,12 @@ internal sealed partial class BarSettings
         ReadExtrasJson(o, s, f);
         string widgetMaterial = Str("widgetMaterial", f.WidgetMaterial);
         s.WidgetMaterial = widgetMaterial is "dusk" or "color" ? widgetMaterial : "glass";
+        s.WidgetLocationMode = Str("widgetLocationMode", f.WidgetLocationMode) == "manual" ? "manual" : "auto";
+        s.WidgetLocationCountry = Str("widgetLocationCountry", f.WidgetLocationCountry);
+        s.WidgetLocationRegion = Str("widgetLocationRegion", f.WidgetLocationRegion);
+        s.WidgetLocationCity = Str("widgetLocationCity", f.WidgetLocationCity);
+        s.WidgetLocationCoords = Str("widgetLocationCoords", f.WidgetLocationCoords);
+        s.WidgetLocationTimezone = Str("widgetLocationTimezone", f.WidgetLocationTimezone);
         s.HideTaskbar = Flag("hideTaskbar", f.HideTaskbar);
         s.HideTaskbarKeepWindow = Flag("hideTaskbarKeepWindow", f.HideTaskbarKeepWindow);
         s.GenieMinimize = Flag("genieMinimize", f.GenieMinimize);

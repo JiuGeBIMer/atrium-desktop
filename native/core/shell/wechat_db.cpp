@@ -684,11 +684,22 @@ bool MergeEncryptedWalInMemory(std::vector<uint8_t>& plainDb, const std::vector<
     ScopedKey keyHandle;
     if (!CreateAesCbcKey(key32, alg, keyHandle))
         return false;
+    const uint32_t magic = ReadBe32(rawWal.data());
+    const bool enforceCommitBoundary = (magic == 0x377F0682u || magic == 0x377F0683u);
     const uint8_t* walSalt = rawWal.data() + 16;
     constexpr size_t kFrameStride = kWeChatWalFrameHeaderSize + kWeChatDbPageSize;
     const size_t frameCount = (rawWal.size() - kWeChatWalHeaderSize) / kFrameStride;
     auto maxPg = static_cast<uint32_t>(plainDb.size() / kWeChatDbPageSize);
+    uint32_t lastCommittedPages = 0;
+    std::vector<std::pair<uint32_t, std::array<uint8_t, kWeChatDbPageSize>>> pending;
     std::array<uint8_t, kWeChatDbPageSize> pt{};
+    auto writePage = [&](uint32_t pgno, const std::array<uint8_t, kWeChatDbPageSize>& data) {
+        if (pgno > maxPg) {
+            plainDb.resize(static_cast<size_t>(pgno) * kWeChatDbPageSize, 0);
+            maxPg = pgno;
+        }
+        std::memcpy(plainDb.data() + static_cast<size_t>(pgno - 1) * kWeChatDbPageSize, data.data(), kWeChatDbPageSize);
+    };
     for (size_t i = 0; i < frameCount; ++i) {
         const uint8_t* hdr = rawWal.data() + kWeChatWalHeaderSize + i * kFrameStride;
         const uint8_t* encPage = hdr + kWeChatWalFrameHeaderSize;
@@ -699,22 +710,34 @@ bool MergeEncryptedWalInMemory(std::vector<uint8_t>& plainDb, const std::vector<
             continue;
         if (!DecryptSinglePage(keyHandle.h, encPage, pgno, plainHeader48, pt.data()))
             return false;
+        bool pageValid = true;
         if (pgno == 1) {
-            const bool headerOk = plainHeader48 ? (pt[16] == 0x01 && pt[17] == 0x01) : (std::memcmp(pt.data(), kSqliteHeader, 16) == 0);
-            if (!headerOk)
-                continue;
-        } else if (!ValidWalNonZeroBtreePage(pt[0])) {
+            pageValid =
+                plainHeader48 ? ((pt[16] == 0x10 && pt[17] == 0x00) || (pt[16] == 0x01 && pt[17] == 0x01)) : (std::memcmp(pt.data(), kSqliteHeader, 16) == 0);
+        } else {
+            pageValid = ValidWalNonZeroBtreePage(pt[0]);
+        }
+        if (!enforceCommitBoundary) {
+            if (pageValid)
+                writePage(pgno, pt);
             continue;
         }
-        if (pgno > maxPg) {
-            plainDb.resize(static_cast<size_t>(pgno) * kWeChatDbPageSize, 0);
-            maxPg = pgno;
+        if (pageValid)
+            pending.emplace_back(pgno, pt);
+        if (const uint32_t nTruncate = ReadBe32(hdr + 4); nTruncate > 0 && nTruncate <= 2000000) {
+            for (const auto& [txPg, txData] : pending)
+                writePage(txPg, txData);
+            pending.clear();
+            lastCommittedPages = nTruncate;
         }
-        std::memcpy(plainDb.data() + static_cast<size_t>(pgno - 1) * kWeChatDbPageSize, pt.data(), kWeChatDbPageSize);
     }
     const uint32_t hdrPages = ReadBe32(plainDb.data() + 28);
-    if (maxPg != hdrPages)
+    if (enforceCommitBoundary && lastCommittedPages > 0) {
+        plainDb.resize(static_cast<size_t>(lastCommittedPages) * kWeChatDbPageSize, 0);
+        WriteBe32(plainDb.data() + 28, lastCommittedPages);
+    } else if (maxPg != hdrPages) {
         WriteBe32(plainDb.data() + 28, std::max(hdrPages, maxPg));
+    }
     plainDb[18] = 1;
     plainDb[19] = 1;
     return true;

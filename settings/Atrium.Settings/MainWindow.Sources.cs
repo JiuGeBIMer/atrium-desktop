@@ -268,21 +268,23 @@ public sealed partial class MainWindow
         button.IsEnabled = false;
         List<PickedApp>? picked;
         try { picked = await _client.PickAppsAsync("stage"); }
-        finally { button.IsEnabled = true; }
+        finally { if (!_updatesClosed && !_session.Closed) button.IsEnabled = true; }
+        if (_updatesClosed || _session.Closed) return;
         ExcludedVm? last = null;
+        var seen = new HashSet<string>(CurrentSettings.StageExcluded, StringComparer.OrdinalIgnoreCase);
         foreach (var app in picked ?? [])
         {
             string entry = app.StageEntry;
-            if (entry.Length == 0 || CurrentSettings.StageExcluded.Contains(entry, StringComparer.OrdinalIgnoreCase)) continue;
+            if (entry.Length == 0 || !seen.Add(entry)) continue;
             bool program = entry.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
             if (program && app.Exe.Length > 0) lock (ProgramPaths) ProgramPaths[entry] = app.Exe;
             string icon = app.Path.Length > 0 ? app.Path : app.Aumid.Length > 0 ? @"shell:AppsFolder\" + app.Aumid : "";
             last = new ExcludedVm(this, app.Name.Length > 0 ? app.Name : ExcludedTitle(entry), icon, [], [entry], named: app.Name.Length > 0);
             _excluded.Add(last);
             _ = LoadRowIconAsync(last);
-            SyncExcluded();
         }
         if (last == null) return;
+        SyncExcluded();
         ExcludedList.ScrollIntoView(last);
         Changed();
     }
@@ -294,7 +296,8 @@ public sealed partial class MainWindow
         button.IsEnabled = false;
         List<GameFinder.Game> found;
         try { found = await Task.Run(GameFinder.Find); }
-        finally { button.IsEnabled = true; }
+        finally { if (!_updatesClosed && !_session.Closed) button.IsEnabled = true; }
+        if (_updatesClosed || _session.Closed) return;
         found.RemoveAll(g => CurrentSettings.StageExcluded.Contains(g.Entry, StringComparer.OrdinalIgnoreCase));
         var rows = new List<(CheckBox Box, GameFinder.Game Game)>();
         var list = new StackPanel { Spacing = 2, MinWidth = 360 };
@@ -317,17 +320,18 @@ public sealed partial class MainWindow
             CloseButtonText = Loc.T(found.Count > 0 ? "Cancel" : "OK"),
             DefaultButton = found.Count > 0 ? ContentDialogButton.Primary : ContentDialogButton.Close,
         };
-        if (await AskAsync(dialog) != ContentDialogResult.Primary) return;
+        if (await AskAsync(dialog) != ContentDialogResult.Primary || _updatesClosed || _session.Closed) return;
         ExcludedVm? last = null;
+        var seen = new HashSet<string>(CurrentSettings.StageExcluded, StringComparer.OrdinalIgnoreCase);
         foreach (var (box, game) in rows)
         {
-            if (box.IsChecked != true || CurrentSettings.StageExcluded.Contains(game.Entry, StringComparer.OrdinalIgnoreCase)) continue;
+            if (box.IsChecked != true || !seen.Add(game.Entry)) continue;
             last = new ExcludedVm(this, game.Title, game.Icon, [], [game.Entry], named: true);
             _excluded.Add(last);
             _ = LoadRowIconAsync(last);
-            SyncExcluded();
         }
         if (last == null) return;
+        SyncExcluded();
         ExcludedList.ScrollIntoView(last);
         Changed();
     }
@@ -418,27 +422,33 @@ public sealed partial class MainWindow
         string source = vm.IconSource;
         if (source.Length == 0 && vm.Programs.Length > 0)
             source = vm.IconSource = await Task.Run(() => Program(vm.Programs));
+        if (_updatesClosed || _session.Closed) return;
         if (source.Length == 0 && vm.Folder.Length > 0)
             source = vm.IconSource = await Task.Run(() => GameFinder.MainProgram(vm.Folder));
-        if (source.Length == 0) return;
+        if (_updatesClosed || _session.Closed || source.Length == 0) return;
         if (vm.Describe && source.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
             string description = await Task.Run(() => Description(source));
+            if (_updatesClosed || _session.Closed) return;
             if (description.Length > 0) vm.Title = description;
         }
         var image = await IconFor(source);
+        if (_updatesClosed || _session.Closed) return;
         if (image == null && vm.Programs.Length > 0)
         {
             string fallback = await Task.Run(() => Program(vm.Programs));
+            if (_updatesClosed || _session.Closed) return;
             if (fallback.Length > 0 && !string.Equals(fallback, source, StringComparison.OrdinalIgnoreCase))
             {
                 source = vm.IconSource = fallback;
                 if (vm.Describe && source.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 {
                     string description = await Task.Run(() => Description(source));
+                    if (_updatesClosed || _session.Closed) return;
                     if (description.Length > 0) vm.Title = description;
                 }
                 image = await IconFor(source);
+                if (_updatesClosed || _session.Closed) return;
             }
         }
         if (image != null) vm.Icon = image;
@@ -448,7 +458,7 @@ public sealed partial class MainWindow
     {
         if (_rowIcons.TryGetValue(source, out var image)) return image;
         var img = await ShellIcons.LoadAsync(source, 96);
-        if (img == null) return null;
+        if (img == null || _updatesClosed || _session.Closed) return null;
         var bmp = new WriteableBitmap(img.Width, img.Height);
         using (var stream = bmp.PixelBuffer.AsStream()) stream.Write(img.Bgra, 0, img.Bgra.Length);
         bmp.Invalidate();

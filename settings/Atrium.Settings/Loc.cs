@@ -263,6 +263,32 @@ internal static class Loc
             Localize(VisualTreeHelper.GetChild(root, i));
     }
 
+    public static void LocalizeTemplateControls(DependencyObject root)
+    {
+        if (Tag == "en") return;
+        for (int i = 0, n = VisualTreeHelper.GetChildrenCount(root); i < n; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            switch (child)
+            {
+                case ComboBox combo:
+                    for (int j = 0; j < combo.Items.Count; j++)
+                    {
+                        if (combo.Items[j] is ComboBoxItem item && item.Content is string text && !string.IsNullOrEmpty(text))
+                            item.Content = T(text);
+                    }
+                    break;
+                case ContentControl button:
+                    if (ToolTipService.GetToolTip(button) is string tip && !string.IsNullOrWhiteSpace(tip))
+                        ToolTipService.SetToolTip(button, T(tip));
+                    break;
+                default:
+                    LocalizeTemplateControls(child);
+                    break;
+            }
+        }
+    }
+
     private static void TranslateInlines(InlineCollection inlines)
     {
         foreach (var inline in inlines)

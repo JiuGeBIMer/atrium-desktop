@@ -271,7 +271,9 @@
                 <Border x:Name="PopupBorder" local:ContinuousCorners.Enabled="True" Background="{ThemeResource ComboBoxDropDownBackground}"
                         BackgroundSizing="InnerBorderEdge" BorderBrush="{ThemeResource ComboBoxDropDownBorderBrush}" BorderThickness="1" Padding="7"
                         HorizontalAlignment="Stretch" CornerRadius="24">
-                    <ScrollViewer x:Name="ScrollViewer" Foreground="{ThemeResource ComboBoxDropDownForeground}" HorizontalContentAlignment="Stretch"
+                    <ScrollViewer x:Name="ScrollViewer" Foreground="{ThemeResource ComboBoxDropDownForeground}"
+                                  MinWidth="{Binding RelativeSource={RelativeSource TemplatedParent}, Path=TemplateSettings.DropDownContentMinWidth}"
+                                  HorizontalContentAlignment="Stretch"
                                   VerticalSnapPointsType="OptionalSingle" VerticalSnapPointsAlignment="Near"
                                   HorizontalScrollMode="{TemplateBinding ScrollViewer.HorizontalScrollMode}"
                                   HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"

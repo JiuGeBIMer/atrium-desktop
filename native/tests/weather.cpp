@@ -1,5 +1,6 @@
 // WeatherSource worker exit, WaitWeatherAsync, and notification tests. No network or real cache files are touched.
 #include "shell/weather.h"
+#include "ui/widget_faces.h"
 
 #include <gtest/gtest.h>
 
@@ -207,6 +208,60 @@ TEST(WeatherTest, WaitWeatherAsyncCompletionTimeoutAndQuit)
         << "WaitWeatherAsync cancels and returns false on quit without deadlock";
     EXPECT_TRUE(quitOp.canceled) << "WaitWeatherAsync cancels and returns false on quit without deadlock";
     tQuit.join();
+}
+
+TEST(WeatherTest, ManualLocationCoordsGeocodingAndTimezone)
+{
+    double lat = 0, lon = 0;
+    EXPECT_TRUE(atrium::ParseWeatherCoords(L"35.6762, 139.6503", lat, lon)) << "valid coords parse";
+    EXPECT_NEAR(lat, 35.6762, 1e-4) << "latitude matches";
+    EXPECT_NEAR(lon, 139.6503, 1e-4) << "longitude matches";
+    EXPECT_FALSE(atrium::ParseWeatherCoords(L"95.0,10.0", lat, lon)) << "out-of-range latitude rejected";
+    EXPECT_FALSE(atrium::ParseWeatherCoords(L"abc,10.0", lat, lon)) << "non-numeric coords rejected";
+
+    std::wstring resolvedCity;
+    const std::string geoBody = R"({"results":[{"name":"Kyoto","latitude":35.0116,"longitude":135.7681}]})";
+    EXPECT_TRUE(atrium::ParseWeatherGeocodingJson(geoBody, lat, lon, resolvedCity)) << "Open-Meteo geocoding JSON parses";
+    EXPECT_NEAR(lat, 35.0116, 1e-4) << "geocoded latitude matches";
+    EXPECT_NEAR(lon, 135.7681, 1e-4) << "geocoded longitude matches";
+    EXPECT_EQ(resolvedCity, L"Kyoto") << "geocoded name matches";
+
+    const std::string multiGeo = R"({"results":[)"
+                                 R"({"name":"Springfield","country":"United States","admin1":"Missouri","latitude":37.2153,"longitude":-93.2982},)"
+                                 R"({"name":"Springfield","country":"United States","admin1":"Illinois","latitude":39.7817,"longitude":-89.6501}]})";
+    EXPECT_TRUE(atrium::ParseWeatherGeocodingJson(multiGeo, lat, lon, resolvedCity, L"United States", L"Illinois"))
+        << "Open-Meteo geocoding prefers matching country/region";
+    EXPECT_NEAR(lat, 39.7817, 1e-4);
+    EXPECT_NEAR(lon, -89.6501, 1e-4);
+
+    const std::string forecastBody = R"({"utc_offset_seconds":32400,"current":{"time":"2026-12-04T09:00","temperature_2m":14.2,"weather_code":1,"is_day":1},)"
+                                     R"("hourly":{"time":["2026-12-04T09:00"],"temperature_2m":[14.2],"weather_code":[1],"is_day":[1]},)"
+                                     R"("daily":{"time":["2026-12-04"],"weather_code":[1],"temperature_2m_max":[16.0],"temperature_2m_min":[7.0]}})";
+    atrium::Weather parsed;
+    ASSERT_TRUE(atrium::ParseWeatherForecastJson(forecastBody, 35.6762, 139.6503, L"Tokyo", true, parsed)) << "forecast JSON parses utc_offset_seconds";
+    EXPECT_TRUE(parsed.hasUtcOffset && parsed.utcOffsetSeconds == 32400) << "utc_offset_seconds preserved";
+    parsed.cacheManual = true;
+    parsed.cacheCountry = L"Japan";
+    parsed.cacheRegion = L"Tokyo";
+    parsed.cacheCity = L"Tokyo";
+    parsed.cacheCoords = L"35.6762,139.6503";
+    parsed.cacheLang = L"en";
+
+    atrium::Weather roundTrip;
+    ASSERT_TRUE(atrium::WeatherFromJsonString(atrium::WeatherToJsonString(parsed), roundTrip)) << "weather cache round trips utcOffsetSeconds";
+    EXPECT_TRUE(roundTrip.hasUtcOffset && roundTrip.utcOffsetSeconds == 32400) << "utcOffsetSeconds survives cache serialization";
+    atrium::WeatherLocationOverride tokyoOv{true, L"Japan", L"Tokyo", L"Tokyo", 35.6762, 139.6503};
+    EXPECT_TRUE(atrium::WeatherCacheMatches(roundTrip, tokyoOv, true));
+    EXPECT_FALSE(atrium::WeatherCacheMatches(roundTrip, tokyoOv, false)) << "language mismatch invalidates weather cache";
+    EXPECT_FALSE(atrium::WeatherCacheMatches(roundTrip, atrium::WeatherLocationOverride{}, true)) << "manual-vs-auto mismatch invalidates weather cache";
+
+    SYSTEMTIME tzNow{};
+    EXPECT_TRUE(atrium::ResolveWidgetTimeZone(L"Tokyo Standard Time", tzNow)) << "known Windows timezone key resolves";
+    EXPECT_FALSE(atrium::ResolveWidgetTimeZone(L"NonExistent_Zone", tzNow)) << "unknown timezone key returns false";
+
+    const SYSTEMTIME utcSample{2026, 12, 5, 4, 0, 30, 0, 0};
+    const SYSTEMTIME shifted = atrium::ApplyUtcOffsetSeconds(utcSample, 9 * 3600 + 1800); // +09:30
+    EXPECT_TRUE(shifted.wDay == 4 && shifted.wHour == 10 && shifted.wMinute == 0) << "UTC offset shifts calendar hour and minute cleanly";
 }
 
 } // namespace

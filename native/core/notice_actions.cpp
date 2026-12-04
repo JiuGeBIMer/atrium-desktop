@@ -38,7 +38,26 @@ std::wstring_view NoticeAumidView(const Notice& n)
     return {};
 }
 
-std::optional<TrayIcon> TrayIconOf(const TrayModel* tray, const Notice& n)
+DWORD TrayIconPidOf(const TrayIcon& icon) { return icon.pid ? icon.pid : tray::RecordPid(icon.recordId); }
+
+bool HasMultipleMatchingTrayPids(const std::vector<TrayIcon>& icons, const Notice& n)
+{
+    DWORD first = 0;
+    for (const TrayIcon& icon : icons) {
+        if (!TrayIconMatchesNotice(icon, n))
+            continue;
+        const DWORD pid = TrayIconPidOf(icon);
+        if (pid == 0)
+            continue;
+        if (first == 0)
+            first = pid;
+        else if (pid != first)
+            return true;
+    }
+    return false;
+}
+
+std::optional<TrayIcon> TrayIconOf(const TrayModel* tray, const Notice& n, bool allowOtherPid = true)
 {
     if (!tray)
         return std::nullopt;
@@ -47,16 +66,23 @@ std::optional<TrayIcon> TrayIconOf(const TrayModel* tray, const Notice& n)
         for (const TrayIcon& icon : icons)
             if (icon.hostKey == n.trayHostKey)
                 return icon;
-    if (n.pid != 0)
-        for (const TrayIcon& icon : icons) {
-            const DWORD iconPid = icon.pid ? icon.pid : tray::RecordPid(icon.recordId);
-            if (iconPid == n.pid && TrayIconMatchesNotice(icon, n))
+    if (n.pid != 0) {
+        for (const TrayIcon& icon : icons)
+            if (TrayIconPidOf(icon) == n.pid && TrayIconMatchesNotice(icon, n))
                 return icon;
-        }
+        if (!allowOtherPid)
+            return std::nullopt;
+    }
+    const bool multipleMatchingPids = n.pid != 0 && HasMultipleMatchingTrayPids(icons, n);
     std::optional<TrayIcon> firstMatch;
     for (const TrayIcon& icon : icons) {
         if (!TrayIconMatchesNotice(icon, n))
             continue;
+        if (n.pid != 0) {
+            const DWORD iconPid = TrayIconPidOf(icon);
+            if (iconPid != 0 && iconPid != n.pid && multipleMatchingPids)
+                continue;
+        }
         if (icon.flashing)
             return icon;
         if (!firstMatch)
@@ -67,8 +93,8 @@ std::optional<TrayIcon> TrayIconOf(const TrayModel* tray, const Notice& n)
 
 bool SameAppItem(const TaskItem& t, const PinnedApp& pin, const std::wstring& key, Messenger m, const TaskModel* tasks)
 {
-    if (t.key == key || (!pin.aumid.empty() && FoldCase(pin.aumid) == key) || (!pin.path.empty() && FoldCase(pin.path) == key) ||
-        (tasks && FoldCase(tasks->FileLocation(t.key)) == key))
+    if (!key.empty() && (t.key == key || (!pin.aumid.empty() && FoldCase(pin.aumid) == key) || (!pin.path.empty() && FoldCase(pin.path) == key) ||
+                         (tasks && FoldCase(tasks->FileLocation(t.key)) == key)))
         return true;
     const std::wstring aumid = FoldCase(!pin.aumid.empty() ? pin.aumid : t.key);
     return m != Messenger::None && (MessengerOfProgram(pin.path) == m || MessengerOfProgram(t.key) == m || MessengerOfNotice(L"windows", t.name, aumid) == m ||
@@ -90,9 +116,9 @@ bool LaunchNoticeApp(const std::wstring& aumid)
 
 // An app closed to its tray icon ignores a bare activation of its AUMID: show its hidden main
 // window instead (#160, EffishMail).
-bool ShowHiddenAppWindow(const std::wstring& exe)
+bool ShowHiddenAppWindow(const std::wstring& exe, DWORD pid = 0)
 {
-    const HWND h = exe.empty() ? nullptr : detail::FindHiddenMainWindowForExe(exe);
+    const HWND h = exe.empty() ? nullptr : detail::FindHiddenMainWindowForExe(exe, pid);
     if (!h)
         return false;
     ShowWindowAsync(h, IsIconic(h) ? SW_RESTORE : SW_SHOW);
@@ -144,31 +170,63 @@ NoticeAppRoute ChooseNoticeAppRoute(const NoticeAppRouteInput& in)
     return in.hasAppWindow ? NoticeAppRoute::ShowAppWindow : (in.isPackagedAumid ? NoticeAppRoute::ActivateAumid : NoticeAppRoute::ShellOpen);
 }
 
-std::pair<std::wstring, HWND> FindAppTarget(const TaskModel* tasks, const std::wstring& key, Messenger messenger, const std::wstring& title, DWORD pid = 0)
+std::pair<std::wstring, HWND> FindAppTarget(const TaskModel* tasks, const std::wstring& key, Messenger messenger, const std::wstring& title, DWORD pid = 0,
+                                            bool allowPidFallback = true)
 {
     if (!tasks)
         return {};
-    std::wstring appTaskKey;
-    HWND titleHwnd = nullptr;
-    for (const TaskItem& t : tasks->Snapshot(true)) {
-        if (t.windows.empty() || !SameAppItem(t, tasks->PinFor(t.key), key, messenger, tasks))
-            continue;
-        for (HWND h : t.windows) {
-            DWORD winPid = 0;
-            if (pid != 0 && (!GetWindowThreadProcessId(h, &winPid) || winPid != pid))
+    const auto snapshot = tasks->Snapshot(true);
+    auto search = [&](DWORD targetPid) -> std::pair<std::wstring, HWND> {
+        std::wstring appTaskKey;
+        HWND titleHwnd = nullptr;
+        for (const TaskItem& t : snapshot) {
+            if (t.windows.empty() || !SameAppItem(t, tasks->PinFor(t.key), key, messenger, tasks))
                 continue;
-            if (appTaskKey.empty())
-                appTaskKey = t.key;
-            wchar_t buf[512]{};
-            // InternalGetWindowText never sends WM_GETTEXT, so a hung window cannot block the UI thread.
-            if (!title.empty() && !titleHwnd && InternalGetWindowText(h, buf, ARRAYSIZE(buf)) > 0 && buf == title)
-                titleHwnd = h;
+            for (HWND h : t.windows) {
+                DWORD winPid = 0;
+                if (targetPid != 0 && (!GetWindowThreadProcessId(h, &winPid) || winPid != targetPid))
+                    continue;
+                if (appTaskKey.empty())
+                    appTaskKey = t.key;
+                wchar_t buf[512]{};
+                // InternalGetWindowText never sends WM_GETTEXT, so a hung window cannot block the UI thread.
+                if (!title.empty() && !titleHwnd && InternalGetWindowText(h, buf, ARRAYSIZE(buf)) > 0 && buf == title)
+                    titleHwnd = h;
+            }
         }
-    }
-    return {appTaskKey, titleHwnd};
+        return {appTaskKey, titleHwnd};
+    };
+    auto res = search(pid);
+    if (res.first.empty() && pid != 0 && messenger != Messenger::None && allowPidFallback)
+        res = search(0);
+    return res;
 }
 
-bool ShowNoticeAppTarget(TaskModel* tasks, const std::wstring& key, DWORD pid) { return !key.empty() && tasks && tasks->Show(key, pid); }
+bool ShowNoticeAppTarget(TaskModel* tasks, const std::wstring& key, DWORD pid, bool allowPidFallback = true)
+{
+    if (key.empty() || !tasks)
+        return false;
+    return tasks->Show(key, pid) || (pid != 0 && allowPidFallback && tasks->Show(key, 0));
+}
+
+void ActivateWeChatChat(const NoticeActionEnv& env, const Notice& n, const std::wstring& aumid, const std::wstring& appTaskKey, bool allowPidFallback,
+                        const std::optional<TrayIcon>& trayIcon)
+{
+    if (!ShowNoticeAppTarget(env.tasks, appTaskKey, n.pid, allowPidFallback)) {
+        if (trayIcon && env.tray) {
+            AllowSetForegroundWindow(ASFW_ANY);
+            env.tray->OpenIcon(*trayIcon);
+        } else if (env.tray && env.tray->OpenExisting(aumid, n.pid, allowPidFallback)) {
+            // Opened the matching existing tray session.
+        } else if (n.pid != 0 && !allowPidFallback) {
+            ShowHiddenAppWindow(aumid, n.pid);
+        } else {
+            LaunchNoticeApp(aumid);
+        }
+    }
+    if (env.wechat)
+        env.wechat->OpenChat(n.title, n.pid);
+}
 
 bool RunNoticeAction(const NoticeActionEnv& env, const Notice& n)
 {
@@ -186,27 +244,23 @@ bool RunNoticeAction(const NoticeActionEnv& env, const Notice& n)
         return true;
 
     const std::wstring aumid = n.action.substr(4);
-    const std::optional<TrayIcon> trayIcon = TrayIconOf(env.tray, n);
-    const auto [appTaskKey, titleHwnd] = FindAppTarget(env.tasks, FoldCase(aumid), MessengerOfNotice(n.source, n.app, n.appId), n.title, n.pid);
-    auto clickTray = [&] {
-        if (env.tray && trayIcon)
-            AllowSetForegroundWindow(ASFW_ANY), env.tray->Click(*trayIcon, false);
-    };
+    const Messenger messenger = MessengerOfNotice(n.source, n.app, n.appId);
+    const std::wstring foldedAumid = FoldCase(aumid);
+    const bool wechatReadingOwnPid = n.pid != 0 && messenger == Messenger::WeChat && env.wechat && env.wechat->ReadingPid(n.pid);
+    const auto exactTarget = n.pid != 0 ? FindAppTarget(env.tasks, foldedAumid, messenger, n.title, n.pid, false) : std::pair<std::wstring, HWND>{};
+    const std::optional<TrayIcon> trayIcon = TrayIconOf(env.tray, n, exactTarget.first.empty() && !wechatReadingOwnPid);
+    const DWORD trayIconPid = trayIcon ? (trayIcon->pid ? trayIcon->pid : tray::RecordPid(trayIcon->recordId)) : 0;
+    const bool ownInstance = n.pid != 0 && ((trayIcon && trayIconPid == n.pid) || wechatReadingOwnPid);
+    const bool allowPidFallback = !ownInstance;
+    const auto [appTaskKey, titleHwnd] = !exactTarget.first.empty() ? exactTarget :
+                                         allowPidFallback           ? FindAppTarget(env.tasks, foldedAumid, messenger, n.title, n.pid, true) :
+                                                                      exactTarget;
     const bool openSystemCenter = ShouldOpenSystemNotificationCenter(n.source, n.appId.empty() ? aumid : n.appId);
     switch (ChooseNoticeAppRoute({titleHwnd != nullptr, n.source == L"wechat" && (n.title != Tr(L"New message") || !n.body.empty()), trayIcon.has_value(),
                                   trayIcon && trayIcon->flashing, !appTaskKey.empty(), aumid.find(L'!') != std::wstring::npos, openSystemCenter})) {
     case NoticeAppRoute::OpenSystemNotificationCenter: SendWinShortcut('N'); return true;
     case NoticeAppRoute::ActivateTitleWindow: TaskModel::ActivateWindow(titleHwnd); return true;
-    case NoticeAppRoute::WeChatOpenChat:
-        if (!ShowNoticeAppTarget(env.tasks, appTaskKey, n.pid)) {
-            if (trayIcon && env.tray)
-                clickTray();
-            else if (!(env.tray && env.tray->OpenExisting(aumid, n.pid)))
-                LaunchNoticeApp(aumid);
-        }
-        if (env.wechat)
-            env.wechat->OpenChat(n.title, n.pid);
-        return true;
+    case NoticeAppRoute::WeChatOpenChat: ActivateWeChatChat(env, n, aumid, appTaskKey, allowPidFallback, trayIcon); return true;
     case NoticeAppRoute::ClickTrayIcon:
         if (trayIcon && env.tray) {
             AllowSetForegroundWindow(ASFW_ANY);
@@ -218,24 +272,113 @@ bool RunNoticeAction(const NoticeActionEnv& env, const Notice& n)
             env.tray->OpenIcon(*trayIcon);
         }
         return true;
-    case NoticeAppRoute::ShowAppWindow: ShowNoticeAppTarget(env.tasks, appTaskKey, n.pid); return true;
+    case NoticeAppRoute::ShowAppWindow: ShowNoticeAppTarget(env.tasks, appTaskKey, n.pid, allowPidFallback); return true;
     case NoticeAppRoute::ActivateAumid:
     case NoticeAppRoute::ShellOpen: return (trayIcon && ShowHiddenAppWindow(trayIcon->exe)) || LaunchNoticeApp(aumid);
     }
     return true;
 }
 
-void WithdrawForegroundMessenger(MessengerAlerts& alerts, Notifications* notes)
+bool IsMessengerTopWindowStyle(HWND h, Messenger m, bool requireVisibleNonIconic)
+{
+    if (!h || m == Messenger::None || GetWindow(h, GW_OWNER) != nullptr || (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0 || !IsWindowEnabled(h))
+        return false;
+    if (requireVisibleNonIconic ? (!IsWindowVisible(h) || IsIconic(h)) : (!IsWindowVisible(h) && !IsIconic(h)))
+        return false;
+    if (m == Messenger::Feishu) {
+        wchar_t cls[64]{};
+        wchar_t title[2]{};
+        GetClassNameW(h, cls, int(std::size(cls)));
+        if (wcscmp(cls, L"Chrome_WidgetWin_1") == 0 && InternalGetWindowText(h, title, 2) == 0) {
+            RECT r{};
+            if (GetWindowRect(h, &r)) {
+                float s = float(GetDpiForWindow(h)) / 96.f;
+                if (s <= 0)
+                    s = 1;
+                const float w = float(r.right - r.left) / s, hh = float(r.bottom - r.top) / s;
+                if (w <= 520 && hh <= 260)
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool IsMessengerMainWindow(HWND h, Messenger m) { return IsMessengerTopWindowStyle(h, m, true); }
+
+bool HasOtherMessengerMainPid(Messenger m, DWORD pid, const TrayModel* tray, const TaskModel* tasks, const WeChatSource* wechat)
+{
+    if (m == Messenger::None || pid == 0)
+        return false;
+    if (m == Messenger::WeChat && wechat && wechat->HasOtherPid(pid))
+        return true;
+    if (tray) {
+        for (const TrayIcon& icon : tray->Icons()) {
+            const DWORD iconPid = icon.pid ? icon.pid : tray::RecordPid(icon.recordId);
+            if (iconPid == 0 || iconPid == pid)
+                continue;
+            const Messenger im = MessengerOfProgram(icon.exe);
+            if (im == m || (im == Messenger::None && MessengerOfNotice(L"windows", TrayModel::Title(icon.tip), icon.packageFamily) == m))
+                return true;
+        }
+    }
+    if (tasks) {
+        for (const TaskItem& t : tasks->Snapshot(true)) {
+            if (!SameAppItem(t, tasks->PinFor(t.key), {}, m, tasks))
+                continue;
+            for (HWND h : t.windows) {
+                DWORD winPid = 0;
+                if (GetWindowThreadProcessId(h, &winPid) && winPid != 0 && winPid != pid)
+                    return true;
+            }
+        }
+    }
+    struct Ctx {
+        Messenger messenger;
+        DWORD pid;
+        bool found = false;
+    } ctx{m, pid, false};
+    EnumWindows(
+        [](HWND h, LPARAM l) -> BOOL {
+            auto* c = reinterpret_cast<Ctx*>(l);
+            DWORD winPid = 0;
+            if (!GetWindowThreadProcessId(h, &winPid) || winPid == 0 || winPid == c->pid)
+                return TRUE;
+            if (IsMessengerTopWindowStyle(h, c->messenger, false) && MessengerOfProgram(ProgramOf(h)) == c->messenger) {
+                c->found = true;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+    return ctx.found;
+}
+
+bool WithdrawForegroundMessenger(MessengerAlerts& alerts, Notifications* notes, MessengerBadgeTracker* badges, WeChatSource* wechat, const TrayModel* tray,
+                                 const TaskModel* tasks)
 {
     const HWND fg = GetForegroundWindow();
+    const HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
     DWORD fgPid = 0;
-    if (fg)
-        GetWindowThreadProcessId(fg, &fgPid);
-    if (const Messenger m = fg ? MessengerOfProgram(ProgramOf(fg)) : Messenger::None; m != Messenger::None) {
-        alerts.Cancel(m, fgPid);
+    if (root)
+        GetWindowThreadProcessId(root, &fgPid);
+    bool clearedBadge = false;
+    if (const Messenger m = root ? MessengerOfProgram(ProgramOf(root)) : Messenger::None; m != Messenger::None) {
+        const bool isolated = HasOtherMessengerMainPid(m, fgPid, tray, tasks, wechat);
+        const DWORD clearPid = isolated ? fgPid : 0;
+        alerts.Cancel(m, clearPid);
         if (notes)
-            notes->Post(Notice{.source = InfoOf(m).key, .title = Tr(L"New message"), .unread = false, .pid = fgPid});
+            notes->Post(Notice{.source = InfoOf(m).key, .title = Tr(L"New message"), .unread = false, .pid = clearPid});
+        if (IsMessengerMainWindow(root, m)) {
+            if (badges)
+                clearedBadge = badges->ClearOnForeground(m, clearPid);
+            if (notes)
+                notes->MarkMessengerRead(m, clearPid);
+            if (m == Messenger::WeChat && wechat)
+                wechat->OnForegroundChanged();
+        }
     }
+    return clearedBadge;
 }
 
 Notice BuildMessengerCardNotice(Messenger m, DWORD pid, const MessengerSourceMeta& meta)

@@ -409,8 +409,13 @@ bool ShouldIgnoreTopmostCover(std::wstring_view cls, LONG_PTR style, LONG_PTR ex
 void Bar::GuardStacking(const wchar_t* why)
 {
     UpdateCover();
-    if (!visible_ || tucked_ || dragging_)
+    if (!visible_ || tucked_ || dragging_) {
+        if (tucked_ && belowTray_) {
+            belowTray_ = false;
+            SetTimer(input_, kGuardTimer, kGuardMs, nullptr);
+        }
         return;
+    }
     const RECT bar = BarRect();
     RECT r{}, overlap{}, trayRect{};
     HWND tray = ShellTaskbar();
@@ -429,8 +434,11 @@ void Bar::GuardStacking(const wchar_t* why)
         if (pid == GetCurrentProcessId())
             continue;
         if (!(GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
-            cover = w; // the bar has lost its topmost place
-            break;
+            if (!IgnoredCover(w)) {
+                cover = w; // the bar has lost its topmost place
+                break;
+            }
+            continue;
         }
         if (GetWindowRect(w, &r) && IntersectRect(&overlap, &r, &bar) && !IgnoredCover(w)) {
             cover = w;

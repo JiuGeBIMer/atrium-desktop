@@ -120,7 +120,16 @@ void StageManager::ActionWorker()
         if (!IsIconic(a.window) || !IsWindowEnabled(a.window) || IsZoomed(a.window) || !GetWindowPlacement(a.window, &wp) ||
             (wp.flags & WPF_RESTORETOMAXIMIZED))
             continue;
-        RECT frame = IsRectEmpty(&a.frame) ? wp.rcNormalPosition : a.frame, to = frame;
+        RECT frame = a.frame;
+        if (IsRectEmpty(&frame)) {
+            frame = wp.rcNormalPosition;
+            if (!(GetWindowLongPtrW(a.window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) {
+                MONITORINFO mi{sizeof(mi)};
+                if (GetMonitorInfoW(MonitorFromRect(&a.workArea, MONITOR_DEFAULTTONEAREST), &mi))
+                    OffsetRect(&frame, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+            }
+        }
+        RECT to = frame;
         if (!StageBesideRect(to, a.zone, a.workArea, a.onRight))
             continue;
         wp.rcNormalPosition.left += to.left - frame.left;
@@ -147,7 +156,7 @@ void StageManager::RemoveKeysFromRecent(const Set& keys)
     std::erase_if(recent_, [](const Set& set) { return set.empty(); });
 }
 
-void StageManager::ParkReplacedWindows(const Set& keys, std::vector<Set>& left, std::vector<Set>& others)
+void StageManager::ParkReplacedWindows(const Set& keys, Set& left, Set& others)
 {
     for (const TaskItem& t : items_) {
         if (HasKey(keys, t.key))
@@ -164,43 +173,61 @@ void StageManager::ParkReplacedWindows(const Set& keys, std::vector<Set>& left, 
             }
         }
         if (any)
-            (HasKey(stage_, t.key) ? left : others).push_back(Set{t.key});
+            (HasKey(stage_, t.key) ? left : others).push_back(t.key);
     }
     // The most recently used first: the windows nearest the top of the screen's stack.
     std::unordered_map<HWND, int> depth;
     int n = 0;
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT))
         depth[h] = n++;
-    auto byDepth = [&](const Set& a, const Set& b) { return NearestWindowDepth(depth, parked_, a) < NearestWindowDepth(depth, parked_, b); };
+    auto byDepth = [&](const std::wstring& a, const std::wstring& b) {
+        return NearestWindowDepth(depth, parked_, Set{a}) < NearestWindowDepth(depth, parked_, Set{b});
+    };
     std::ranges::stable_sort(left, byDepth);
     std::ranges::stable_sort(others, byDepth);
+    // Re-number `left` back-to-front so the group's frontmost window keeps the highest `seq`
+    // in `BuildStripEntries` and `Unpark`.
+    if (!left.empty()) {
+        struct RankedWindow {
+            int depth;
+            uint64_t seq;
+            HWND hwnd;
+        };
+        std::vector<RankedWindow> grouped;
+        for (const auto& [h, p] : parked_) {
+            if (HasKey(left, p.key)) {
+                const auto it = depth.find(h);
+                grouped.push_back({it == depth.end() ? INT_MAX : it->second, p.seq, h});
+            }
+        }
+        std::ranges::sort(grouped, [](const RankedWindow& a, const RankedWindow& b) { return a.depth != b.depth ? a.depth > b.depth : a.seq < b.seq; });
+        for (const RankedWindow& w : grouped)
+            parked_.at(w.hwnd).seq = ++seq_;
+    }
 }
 
 // `keys` take the stage (or join it: add). Their windows that were put away come back, `front` in
-// front; then every other app's windows on this screen go to the strip: the apps that were on the
-// stage at the top, each on a card of its own (only a drag puts windows together in one set).
+// front; then every other app's windows on this screen go to the strip: windows that were together
+// on the stage move together as one group at the top, and any other visible windows go on cards of
+// their own.
 void StageManager::Stage(const Set& keys, bool add, HWND front, bool activate, const std::unordered_map<HWND, Pose>* fly)
 {
     Unpark(keys, front, activate, fly);
     if (!add) {
         openIntent_.Cancel(); // a different stage supersedes an app launch still waiting for a window
-        std::vector<Set> left, others; // the stage's windows that were up; the rest
+        Set left, others;     // the stage's windows that were up; the rest
         ParkReplacedWindows(keys, left, others);
-        others.insert(others.begin(), left.begin(), left.end());
-        // An app is in one set only: the newest.
-        for (const Set& set : others)
-            RemoveKeysFromRecent(set);
-        recent_.insert(recent_.begin(), others.begin(), others.end());
-        stage_.clear();
-        if (!keys.empty() || !others.empty())
-            Log(L"stage: %s on the stage, %zu set(s) to the strip", keys.empty() ? L"the desktop" : keys.front().c_str(), others.size());
-    } else if (!keys.empty()) {
-        Log(L"stage: %s joins the stage", keys.front().c_str());
+        const std::vector<Set> added = StageApplyReplacedGroups(recent_, stage_, keys, left, others);
+        if (!keys.empty() || !added.empty())
+            Log(L"stage: %s on the stage, %zu set(s) to the strip", keys.empty() ? L"the desktop" : keys.front().c_str(), added.size());
+    } else {
+        if (!keys.empty())
+            Log(L"stage: %s joins the stage", keys.front().c_str());
+        for (const std::wstring& k : keys)
+            if (!HasKey(stage_, k))
+                stage_.push_back(k);
+        RemoveKeysFromRecent(keys);
     }
-    for (const std::wstring& k : keys)
-        if (!HasKey(stage_, k))
-            stage_.push_back(k);
-    RemoveKeysFromRecent(keys);
     NotifyStateChanged();
 }
 
@@ -582,6 +609,22 @@ void StageManager::MoveBeside(HWND window, bool allowCrossMonitor)
             return;
         frame = parked->second.frame;
         if (IsRectEmpty(&frame)) {
+            wp = WINDOWPLACEMENT{sizeof(wp)};
+            if (GetWindowPlacement(window, &wp)) {
+                frame = wp.rcNormalPosition;
+                if (!(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) {
+                    const MONITORINFO mi = MonitorInfo();
+                    OffsetRect(&frame, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+                }
+                RECT to = frame;
+                if (StageBesideRect(to, Zone(), WorkArea(), onRight_)) {
+                    parked->second.frame = to;
+                    EnqueueAction({Action::Kind::MoveBeside, window, frame, Zone(), WorkArea(), onRight_});
+                } else {
+                    parked->second.frame = frame;
+                }
+                return;
+            }
             EnqueueAction({Action::Kind::MoveBeside, window, {}, Zone(), WorkArea(), onRight_});
             return;
         }
@@ -689,6 +732,7 @@ void StageManager::Unpark(const Set& keys, HWND front, bool activate, const std:
     if (!mine.empty()) {
         // The others come back asynchronously: `front` goes on top again once they have.
         raise_ = front;
+        raiseActivate_ = false;
         SetTimer(surface_.Hwnd(), kRaiseTimer, kRaiseMs, nullptr);
     }
 }

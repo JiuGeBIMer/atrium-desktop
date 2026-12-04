@@ -85,13 +85,14 @@ bool ShowsAppWindow(const std::wstring& exe)
 
 } // namespace
 
-HWND FindHiddenMainWindowForExe(const std::wstring& exe)
+HWND FindHiddenMainWindowForExe(const std::wstring& exe, DWORD targetPid)
 {
     struct Look {
         const std::wstring* exe;
+        DWORD targetPid;
         std::vector<HWND> hwnds;
         std::vector<HiddenWindow> candidates;
-    } look{&exe};
+    } look{&exe, targetPid};
     EnumWindows(
         [](HWND h, LPARAM l) -> BOOL {
             auto& k = *reinterpret_cast<Look*>(l);
@@ -110,6 +111,8 @@ HWND FindHiddenMainWindowForExe(const std::wstring& exe)
                 return TRUE;
             DWORD pid = 0;
             GetWindowThreadProcessId(h, &pid);
+            if (k.targetPid != 0 && pid != k.targetPid)
+                return TRUE;
             winrt::handle p(pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr);
             RECT r{};
             if (!p || _wcsicmp(TaskProcessImagePath(p.get()).c_str(), k.exe->c_str()) != 0 || !GetWindowRect(h, &r))

@@ -331,7 +331,8 @@ GenieRenderer::RenderResult GenieRenderer::RenderIdle(const GenieSceneSnapshot& 
 {
     reportedFirstFrames_.clear();
     reportedPourDone_.clear();
-    if (hasPresentedNonEmpty_ && swap_ && rtv_ && dcomp_ && overlayHwnd_ && IsWindow(overlayHwnd_)) {
+    const bool validTarget = scene.overlayHwnd && IsWindow(scene.overlayHwnd);
+    if (validTarget && hasPresentedNonEmpty_ && swap_ && rtv_ && dcomp_ && overlayHwnd_ && IsWindow(overlayHwnd_)) {
         const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         gpu_.context->ClearRenderTargetView(rtv_.get(), clear);
         HRESULT hr = swap_->Present(0, 0);
@@ -346,8 +347,7 @@ GenieRenderer::RenderResult GenieRenderer::RenderIdle(const GenieSceneSnapshot& 
     }
     if (idleSinceMs_ <= 0.0)
         idleSinceMs_ = nowMs;
-    if ((swap_ || !textures_.empty()) &&
-        (!scene.overlayHwnd || !IsWindow(scene.overlayHwnd) || (idleSinceMs_ > 0.0 && (nowMs - idleSinceMs_) >= kIdleReleaseMs))) {
+    if ((swap_ || !textures_.empty()) && (!validTarget || (idleSinceMs_ > 0.0 && (nowMs - idleSinceMs_) >= kIdleReleaseMs))) {
         ReleaseSurfaceResources();
     }
     return {RenderStatus::Ok, false};
@@ -576,16 +576,19 @@ GenieRenderer::RenderResult GenieRenderer::Render(const GenieSceneSnapshot& scen
 
     std::vector<bool> drewFlights(scene.flights.size(), false);
     BindFramePipeline(rtv_.get(), width, height, true);
+    auto* ctx = gpu_.context.get();
+    ID3D11ShaderResourceView* nullSrv = nullptr;
     for (size_t i = 0; i < scene.flights.size(); ++i) {
         bool drew = false;
         bool deviceLost = false;
-        if (!DrawFlight(scene.flights[i], evals[i], scene.overlayBounds, cutouts, drew, deviceLost))
-            return {deviceLost ? RenderStatus::DeviceLost : RenderStatus::Ok, false};
+        if (!DrawFlight(scene.flights[i], evals[i], scene.overlayBounds, cutouts, drew, deviceLost)) {
+            ctx->PSSetShaderResources(0, 1, &nullSrv);
+            ctx->OMSetRenderTargets(0, nullptr, nullptr);
+            return {deviceLost ? RenderStatus::DeviceLost : RenderStatus::Ok, !deviceLost && anyAnimating};
+        }
         drewFlights[i] = drew;
     }
 
-    auto* ctx = gpu_.context.get();
-    ID3D11ShaderResourceView* nullSrv = nullptr;
     ctx->PSSetShaderResources(0, 1, &nullSrv);
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
 

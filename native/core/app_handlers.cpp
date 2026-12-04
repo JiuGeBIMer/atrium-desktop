@@ -9,6 +9,7 @@
 #include "host_messages.h"
 #include "localization.h"
 #include "log.h"
+#include "notice_actions.h"
 #include "posted.h"
 #include "settings_server.h"
 #include "shell/displays.h"
@@ -90,22 +91,43 @@ void OnImeSample(ImeWatcher::Sample& sample)
     }
 }
 
+void HandleBadgesMessage()
+{
+    if (g_app.displaySettings.barBadges && g_app.tasks && g_app.bar) {
+        const std::vector<TaskItem> items = BarItems();
+        ForBars([&](Bar& bar) { bar.SetItems(items); });
+    }
+}
+
+bool MessengerMainInForeground(Messenger m, DWORD pid)
+{
+    if (m == Messenger::None)
+        return false;
+    const HWND fg = GetForegroundWindow();
+    const HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+    if (!IsMessengerMainWindow(root, m) || MessengerOfProgram(ProgramOf(root)) != m)
+        return false;
+    DWORD fgPid = 0;
+    GetWindowThreadProcessId(root, &fgPid);
+    return pid == 0 || fgPid == pid || !HasOtherMessengerMainPid(m, fgPid, g_app.tray.get(), g_app.tasks.get(), g_app.wechat.get());
+}
+
 void PostMessengerCard(Messenger m, DWORD pid)
 {
     if (!g_app.notes || !g_app.barOn.value_or(true) || !MessengerOn(m))
         return;
-    if (HWND fg = GetForegroundWindow()) {
-        DWORD fgPid = 0;
-        GetWindowThreadProcessId(fg, &fgPid);
-        if (pid != 0 ? (fgPid == pid) : (MessengerOfProgram(ProgramOf(fg)) == m))
-            return;
-    }
+    if (MessengerMainInForeground(m, pid))
+        return;
     if (m == Messenger::WeChat && g_app.wechat && g_app.wechat->ReadingPid(pid))
         return;
     Log(L"notify: %s flashed (pid %lu) with no card: a plain one", InfoOf(m).key, pid);
     const auto it = g_app.messengerSources.find({m, pid});
     const MessengerSourceMeta meta = it != g_app.messengerSources.end() ? it->second : MessengerSourceMeta{};
     g_app.notes->Post(BuildMessengerCardNotice(m, pid, meta));
+    if (g_app.displaySettings.barBadges && !MessengerMainInForeground(m, pid)) {
+        g_app.messengerBadges.OnMessage(m, pid);
+        HandleBadgesMessage();
+    }
 }
 
 void HandleTrayCallback(WPARAM w, LPARAM l)
@@ -182,8 +204,14 @@ void HandleNoticeMessage(LPARAM l)
             if (n->source == L"wechat" && n->unread && (n->title != Tr(L"New message") || !n->body.empty()))
                 g_app.notes->Post(Notice{.source = L"wechat", .title = Tr(L"New message"), .unread = false, .pid = n->pid});
             g_app.notes->Post(*n);
-            if (n->unread)
+            if (n->unread) {
                 g_app.alerts.Noticed(messenger, GetTickCount64(), n->pid);
+                const bool wechatTracked = messenger == Messenger::WeChat && g_app.wechat && g_app.wechat->ReadingPid(n->pid);
+                if (g_app.displaySettings.barBadges && messenger != Messenger::None && !wechatTracked && !MessengerMainInForeground(messenger, n->pid)) {
+                    g_app.messengerBadges.OnMessage(messenger, n->pid);
+                    HandleBadgesMessage();
+                }
+            }
         }
     }
 }
@@ -193,14 +221,6 @@ void HandleUpdateReadyMessage()
     if (g_app.updates && g_app.notes)
         g_app.updates->NotifyPrepared(
             [](std::optional<Notice> card, bool silent) { card ? g_app.notes->Post(std::move(*card), silent) : g_app.notes->ClearPreparedUpdate(); });
-}
-
-void HandleBadgesMessage()
-{
-    if (g_app.displaySettings.barBadges && g_app.tasks && g_app.bar) {
-        const std::vector<TaskItem> items = BarItems();
-        ForBars([&](Bar& bar) { bar.SetItems(items); });
-    }
 }
 
 void HandleStatusMessage(LPARAM l)
@@ -268,12 +288,24 @@ void HandleTrayIconsMessage(HWND h, WPARAM w)
         g_app.trayPanel->Refresh();
     if (g_app.menuBar)
         g_app.menuBar->TrayChanged();
-    static std::vector<FlashingTrayIcon> lastFlashing;
-    std::vector<FlashingTrayIcon> flashing = g_app.tray ? g_app.tray->FlashingIcons() : std::vector<FlashingTrayIcon>{};
-    std::ranges::sort(flashing, [](const auto& a, const auto& b) { return std::tie(a.hostKey, a.pid, a.exe) < std::tie(b.hostKey, b.pid, b.exe); });
+    struct FlashingKey {
+        std::wstring hostKey;
+        DWORD pid = 0;
+        std::wstring exe;
+        std::wstring tip;
+        bool operator==(const FlashingKey&) const = default;
+    };
+    static std::vector<FlashingKey> lastFlashing;
+    std::vector<FlashingKey> flashing;
+    if (g_app.tray) {
+        for (const FlashingTrayIcon& icon : g_app.tray->FlashingIcons())
+            flashing.push_back({icon.hostKey, icon.pid, icon.exe, icon.tip});
+    }
+    std::ranges::sort(flashing,
+                      [](const auto& a, const auto& b) { return std::tie(a.hostKey, a.pid, a.exe, a.tip) < std::tie(b.hostKey, b.pid, b.exe, b.tip); });
     if (flashing != lastFlashing && g_app.tasks) {
         for (const auto& icon : flashing)
-            if (std::ranges::none_of(lastFlashing, [&](const auto& p) { return p.hostKey == icon.hostKey && p.pid == icon.pid && p.exe == icon.exe; }))
+            if (std::ranges::none_of(lastFlashing, [&](const auto& p) { return p == icon; }))
                 MessengerFlashed(icon.exe, icon.pid, icon.hostKey);
         lastFlashing = std::move(flashing);
         const auto items = BarItems();
@@ -464,7 +496,10 @@ void MessengerFlashed(const std::wstring& program, DWORD pid, const std::wstring
     const Messenger m = MessengerOfProgram(program);
     if (m == Messenger::None || !g_app.barOn.value_or(true) || !MessengerOn(m))
         return;
-    g_app.messengerSources[{m, pid}] = {FoldCase(program), hostKey};
+    auto& meta = g_app.messengerSources[{m, pid}];
+    meta.program = FoldCase(program);
+    if (!hostKey.empty())
+        meta.hostKey = hostKey;
     if (m == Messenger::WeChat && g_app.wechat)
         g_app.wechat->Wake();
     if (g_app.alerts.Flash(m, GetTickCount64(), pid))

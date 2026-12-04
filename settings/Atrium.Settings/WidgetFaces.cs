@@ -126,7 +126,7 @@ internal static partial class WidgetFaces
     }
 
     public static FrameworkElement Face(string kind, string size, bool darkInk, Brush? photo = null, string material = "glass",
-                                        IReadOnlyList<string>? cities = null)
+                                        IReadOnlyList<string>? cities = null, BarSettings? location = null)
     {
         var (w, h) = Size(size);
         var c = new Canvas { Width = w, Height = h, IsHitTestVisible = false };
@@ -148,14 +148,15 @@ internal static partial class WidgetFaces
                 Height = h,
                 RadiusX = 22,
                 RadiusY = 22,
-                Fill = kind == "weather" ? SkyBrush() : new SolidColorBrush(Colors.White),
+                Fill = kind == "weather" ? SkyBrush(location) : new SolidColorBrush(Colors.White),
             });
         }
-        var now = PreviewClock.Now;
+        var now = WidgetLocations.ResolvePreviewTime(location, PreviewClock.Utc, PreviewClock.Now, CachedUtcOffsetSeconds(location));
+        string? manualCity = WidgetLocations.DisplayCity(location, Loc.Chinese);
         switch (kind)
         {
             case "clock" when size == "small":
-                ClockFace(c, w / 2, h / 2, h / 2 - 9, now, p.Face, p.Text, true, Loc.T("Beijing"), p.Sub, p);
+                ClockFace(c, w / 2, h / 2, h / 2 - 9, now, p.Face, p.Text, true, manualCity ?? Loc.T("Beijing"), p.Sub, p);
                 break;
             case "clock":
                 {
@@ -176,7 +177,7 @@ internal static partial class WidgetFaces
             case "digital":
                 {
                     double leftW = size == "small" ? w - 2 * Pad : 150;
-                    Text(c, Loc.T("Local"), Pad + 2, Pad, Pad + leftW, Pad + 18, 12.5, p.Sub, 2, 0, p);
+                    Text(c, manualCity ?? Loc.T("Local"), Pad + 2, Pad, Pad + leftW, Pad + 18, 12.5, p.Sub, 2, 0, p);
                     // Match the core's fixed daily size, with one DIP of glyph-rounding headroom.
                     double fit = TextWidth("00:00", 50, "TitleFont");
                     double timeW = leftW - 1;
@@ -382,7 +383,7 @@ internal static partial class WidgetFaces
                 c.Children.Add(new Rectangle { Width = w, Height = h, RadiusX = 22, RadiusY = 22, Fill = photo });
                 break;
             case "weather":
-                Weather(c, size, w, h, p);
+                Weather(c, size, w, h, p, manualCity, location);
                 break;
         }
         return c;
@@ -393,7 +394,7 @@ internal static partial class WidgetFaces
     public static long Stamp(string kind) => kind switch
     {
         "battery" => BatteryStamp(),
-        "weather" => WeatherStamp(),
+        "clock" or "digital" or "weather" => WeatherStamp(),
         _ => 0,
     };
 

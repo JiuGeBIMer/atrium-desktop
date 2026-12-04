@@ -48,6 +48,7 @@ struct TaskModel::Impl {
     std::function<void()> onChanged;
     std::function<bool(const std::wstring&)> openExisting;
     std::function<void(HWND)> onFlash;
+    std::function<void(HWND)> onForeground;
     bool comOwned = false;
     UINT shellHookMsg = 0, readyMsg = 0, restoreMsg = 0;
     std::vector<HWINEVENTHOOK> hooks;

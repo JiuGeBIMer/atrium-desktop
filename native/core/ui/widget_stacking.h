@@ -23,6 +23,8 @@ struct WidgetStackPlan {
     bool showDesktop = false;
     bool desktopRaised = false;
     bool topmostFloor = false;
+    bool alreadyOrdered = false;
+    bool sentinelAtBottom = false;
     // Visible, non-cloaked, non-widget, non-desktop WS_EX_TOPMOST windows ordered backmost-to-frontmost.
     std::vector<HWND> topmostAnchors;
     // The non-topmost windows right above the desktop host, nearest first (widgets and their helpers
@@ -30,6 +32,7 @@ struct WidgetStackPlan {
     std::vector<HWND> aboveDesktop;
 };
 
+bool ShouldWidgetWinEventTriggerRestack(DWORD event, bool isOurs, bool topmost, bool toolwindow, bool owned, bool clickThrough, bool inShowDesktop = false);
 WidgetStackPlan ComputeWidgetStackPlan(const std::vector<StackWindow>& windows, const RECT& monitorRect, HWND fgRoot, bool fgIsOurs, bool wasShowDesktop);
 std::wstring WindowClassOf(HWND h);
 std::vector<StackWindow> CollectStackSnapshot(const std::vector<HWND>& widgetHwnds, HWND sentinelHwnd = nullptr);

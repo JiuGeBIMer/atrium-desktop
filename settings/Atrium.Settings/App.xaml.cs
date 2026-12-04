@@ -154,6 +154,7 @@ public partial class App : Application
             "nowplaying" => 15,
             "stacks" => 16,
             "launchpad" => 17,
+            "menubar" => 18,
             "ime" => 14,
             _ => null,
         };

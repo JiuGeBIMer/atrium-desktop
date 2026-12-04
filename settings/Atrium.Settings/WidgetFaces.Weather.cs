@@ -25,11 +25,49 @@ internal static partial class WidgetFaces
         catch (IOException) { return 0; }
     }
 
-    private static WeatherData LoadWeather()
+    private static bool WeatherCacheMatches(JsonObject o, BarSettings? location)
+    {
+        string cacheLang = (string?)o["cacheLang"] ?? "";
+        string wantLang = Loc.English ? "en" : "zh";
+        if (cacheLang.Length > 0 && !string.Equals(cacheLang, wantLang, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (location == null)
+            return true;
+        bool cacheManual = (bool?)o["cacheManual"] ?? false;
+        bool wantManual = location.WidgetLocationMode == "manual";
+        if (cacheManual != wantManual)
+            return false;
+        if (!wantManual)
+            return true;
+        return string.Equals((string?)o["cacheCountry"] ?? "", location.WidgetLocationCountry, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals((string?)o["cacheRegion"] ?? "", location.WidgetLocationRegion, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals((string?)o["cacheCity"] ?? "", location.WidgetLocationCity, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals((string?)o["cacheCoords"] ?? "", location.WidgetLocationCoords, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static int? CachedUtcOffsetSeconds(BarSettings? location)
     {
         try
         {
-            if (File.Exists(WeatherPath) && JsonNode.Parse(File.ReadAllText(WeatherPath)) is JsonObject o)
+            if (File.Exists(WeatherPath) && JsonNode.Parse(File.ReadAllText(WeatherPath)) is JsonObject o &&
+                WeatherCacheMatches(o, location) && o["utcOffsetSeconds"] != null)
+            {
+                return (int)((double?)o["utcOffsetSeconds"] ?? 0);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException
+                                      or InvalidOperationException or FormatException)
+        {
+        }
+        return null;
+    }
+
+    private static WeatherData LoadWeather(BarSettings? location = null)
+    {
+        try
+        {
+            if (File.Exists(WeatherPath) && JsonNode.Parse(File.ReadAllText(WeatherPath)) is JsonObject o &&
+                WeatherCacheMatches(o, location))
             {
                 var hours = (o["hours"] as JsonArray ?? []).OfType<JsonObject>()
                     .Select(h => new WeatherHour((string?)h["label"] ?? "", (int)((double?)h["code"] ?? 0), (bool?)h["day"] ?? true, (double?)h["temp"] ?? 0,
@@ -89,9 +127,9 @@ internal static partial class WidgetFaces
     private static string Deg(double t) => Math.Round(t, MidpointRounding.AwayFromZero) + "°";
 
     // The full-colour face's sky (SkyFace): blue by day, navy by night, greyer under clouds, rain and fog.
-    private static LinearGradientBrush SkyBrush()
+    private static LinearGradientBrush SkyBrush(BarSettings? location = null)
     {
-        var d = LoadWeather();
+        var d = LoadWeather(location);
         bool day = d.Day;
         var (top, bottom) = SkyOf(d.Code) switch
         {
@@ -106,14 +144,15 @@ internal static partial class WidgetFaces
         return brush;
     }
 
-    private static void Weather(Canvas c, string size, double w, double h, Pal p)
+    private static void Weather(Canvas c, string size, double w, double h, Pal p, string? overrideCity = null,
+                                BarSettings? location = null)
     {
-        var d = LoadWeather();
+        var d = LoadWeather(location);
         Color text = p.Text, sub = p.Sub, faint = p.Track;
         var ink = p.Icon;
         bool dark = ink == Ink.Dark;
         const double Inset = 16;
-        Text(c, d.City, Inset, 12, w - Inset - (size == "small" ? 0 : 120), 32, 14.5, text, 2, 0, p);
+        Text(c, !string.IsNullOrEmpty(overrideCity) ? overrideCity : d.City, Inset, 12, w - Inset - (size == "small" ? 0 : 120), 32, 14.5, text, 2, 0, p);
         Text(c, Deg(d.Temp), Inset - 2, 30, w / 2 + 40, 82, 44, text, 0, 0, p);
         string range = Loc.F("H {0}  L {1}", Deg(d.Hi), Deg(d.Lo));
         if (size == "small")

@@ -224,4 +224,84 @@ inline bool NoticeSourceEnabled(std::wstring_view source, Messenger messenger, c
             return MessengerEnabled(Messenger(i), s);
     return messenger != Messenger::None ? MessengerEnabled(messenger, s) : true;
 }
+
+// Tracks taskbar unread badge counts per (messenger, pid) when an app does not expose its own
+// exact session unread total (QQ, Feishu, WeCom, DingTalk, or WeChat before its chat list opens).
+// Opening the app's main window to the foreground acknowledges its pending count to zero.
+class MessengerBadgeTracker {
+public:
+    void OnMessage(Messenger m, DWORD pid = 0)
+    {
+        if (m == Messenger::None)
+            return;
+        int& count = counts_[{m, pid}];
+        if (count < 999)
+            ++count;
+    }
+
+    bool ClearOnForeground(Messenger m, DWORD pid = 0)
+    {
+        if (m == Messenger::None)
+            return false;
+        bool cleared = false;
+        for (auto it = counts_.begin(); it != counts_.end();) {
+            if (it->first.first == m && (pid == 0 || it->first.second == 0 || it->first.second == pid)) {
+                cleared |= it->second > 0;
+                it = counts_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        return cleared;
+    }
+
+    int Count(Messenger m) const
+    {
+        if (m == Messenger::None)
+            return 0;
+        int total = 0;
+        for (const auto& [key, count] : counts_)
+            if (key.first == m && count > 0)
+                total += count;
+        return total;
+    }
+
+    int Count(Messenger m, DWORD pid) const
+    {
+        if (m == Messenger::None)
+            return 0;
+        if (pid == 0)
+            return Count(m);
+        int total = 0;
+        for (const auto& [key, count] : counts_)
+            if (key.first == m && (key.second == pid || key.second == 0) && count > 0)
+                total += count;
+        return total;
+    }
+
+    int ExactCount(Messenger m, DWORD pid) const
+    {
+        if (m == Messenger::None)
+            return 0;
+        const auto it = counts_.find({m, pid});
+        return (it != counts_.end() && it->second > 0) ? it->second : 0;
+    }
+
+    std::vector<DWORD> Pids(Messenger m) const
+    {
+        std::vector<DWORD> out;
+        if (m == Messenger::None)
+            return out;
+        for (const auto& [key, count] : counts_)
+            if (key.first == m && key.second != 0 && count > 0)
+                out.push_back(key.second);
+        return out;
+    }
+
+    void ClearAll() { counts_.clear(); }
+
+private:
+    std::map<std::pair<Messenger, DWORD>, int> counts_;
+};
+
 } // namespace atrium

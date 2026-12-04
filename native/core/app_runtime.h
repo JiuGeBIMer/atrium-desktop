@@ -101,6 +101,7 @@ struct AppState {
     std::unique_ptr<WeChatSource> wechat;
     std::unique_ptr<FeishuSource> feishu;
     MessengerAlerts alerts;
+    MessengerBadgeTracker messengerBadges;
     std::map<std::pair<Messenger, DWORD>, MessengerSourceMeta> messengerSources;
     std::unique_ptr<TrayModel> tray;
     std::unique_ptr<TrayPanel> trayPanel;

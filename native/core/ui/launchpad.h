@@ -35,6 +35,9 @@ namespace atrium {
 class Launchpad {
 public:
     Launchpad(HINSTANCE instance, AppCatalog& catalog);
+    ~Launchpad();
+    Launchpad(const Launchpad&) = delete;
+    Launchpad& operator=(const Launchpad&) = delete;
 
     // work: the display's work area (screen px), the window centred in it; previous: the window to
     // give the focus back to when closed without launching.

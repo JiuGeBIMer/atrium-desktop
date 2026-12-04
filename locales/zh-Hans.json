@@ -1158,6 +1158,18 @@
   "Independent on each display": "在每个显示器上各自独立",
   "Only on the desktop display": "仅在桌面显示器上",
   "Place on outer display edges": "放置在屏幕外侧边缘",
-  "With multiple displays, keep cards on the outer side of side-by-side screens instead of the shared edge.": "多显示器横向拼接时，将卡片放在各屏幕不邻接其他屏幕的外侧边缘，而不是共享交界边。"
+  "With multiple displays, keep cards on the outer side of side-by-side screens instead of the shared edge.": "多显示器横向拼接时，将卡片放在各屏幕不邻接其他屏幕的外侧边缘，而不是共享交界边。",
+  "Location": "位置",
+  "Clock and weather location": "时钟与天气位置",
+  "Windows location": "跟随 Windows 位置",
+  "Manual": "手动选择",
+  "Search or enter a city": "搜索或输入城市",
+  "Country or region": "国家 / 地区",
+  "Province or state": "省级行政区 / 州",
+  "City": "城市",
+  "Use “{0}”": "使用“{0}”",
+  "Custom city": "手动输入城市",
+  "No apps on the menu bar yet": "菜单栏上还没有应用",
+  "Choose apps with Add app… to keep their tray icons on the menu bar.": "点“添加应用…”选择应用，将它们的托盘图标留在菜单栏上。"
  }
 }

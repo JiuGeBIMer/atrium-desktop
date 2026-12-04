@@ -1156,6 +1156,18 @@
   "Independent on each display": "Независимо на каждом экране",
   "Only on the desktop display": "Только на экране рабочего стола",
   "Place on outer display edges": "Размещать у внешних краёв экранов",
-  "With multiple displays, keep cards on the outer side of side-by-side screens instead of the shared edge.": "При расположении нескольких экранов рядом удерживать карточки на внешнем крае каждого экрана, а не на общей границе."
+  "With multiple displays, keep cards on the outer side of side-by-side screens instead of the shared edge.": "При расположении нескольких экранов рядом удерживать карточки на внешнем крае каждого экрана, а не на общей границе.",
+  "Location": "Местоположение",
+  "Clock and weather location": "Местоположение часов и погоды",
+  "Windows location": "По геолокации Windows",
+  "Manual": "Вручную",
+  "Search or enter a city": "Поиск или ввод города",
+  "Country or region": "Страна или регион",
+  "Province or state": "Область или штат",
+  "City": "Город",
+  "Use “{0}”": "Использовать «{0}»",
+  "Custom city": "Введённый город",
+  "No apps on the menu bar yet": "В строке меню пока нет приложений",
+  "Choose apps with Add app… to keep their tray icons on the menu bar.": "Нажмите «Добавить приложение…», чтобы закрепить значки приложений из трея в строке меню."
  }
 }

@@ -172,9 +172,11 @@ std::wstring RemoteBackdropMode(const Settings& s) { return s.widgetBackdrop == 
 struct BarRender {
     explicit BarRender(Bar& owner) : bar(owner) { QueryPerformanceFrequency(&freq); }
 
-    static Bar::SessionEnd ToSessionEnd(PanelGlassHost::StepResult result)
+    Bar::SessionEnd CaptureSyncStop() const { return WaitForSingleObject(bar.quit_, 0) != WAIT_TIMEOUT ? Bar::SessionEnd::Exit : Bar::SessionEnd::Retry; }
+
+    Bar::SessionEnd ToSessionEnd(PanelGlassHost::StepResult result) const
     {
-        return result == PanelGlassHost::StepResult::Exit ? Bar::SessionEnd::Exit : Bar::SessionEnd::Retry;
+        return result == PanelGlassHost::StepResult::Exit ? CaptureSyncStop() : Bar::SessionEnd::Retry;
     }
 
     double ElapsedMs(LARGE_INTEGER t0) const
@@ -279,12 +281,12 @@ struct BarRender {
         }
         if (!capture) {
             if (!bar.ShowOwnWindowsToCapture(false)) { // before the first frame, or the glass would sample itself
-                stop = Bar::SessionEnd::Exit;
+                stop = CaptureSyncStop();
                 return nullptr;
             }
             capture = std::make_unique<MonitorCapture>(gpu, snap.hmonitor, bar.frame_);
         } else if (!bar.ShowOwnWindowsToCapture(true)) {
-            stop = Bar::SessionEnd::Exit;
+            stop = CaptureSyncStop();
             return nullptr;
         }
         return capture;
@@ -359,7 +361,8 @@ struct BarRender {
         ID3D11Texture2D* panelSource = hidden.get();
         if (!panelSource && panelHost.HasAnyVisibleScreenPanel(snap.panels) && !panelHost.BackupFrame())
             panelSource = freeze ? frozen.get() : capture.Again();
-        const bool copiedBackup = !freeze && panelHost.KeepFrame(frame ? frame : panelSource, panelHost.HasScreenPanelOnCaptureMonitor(snap.panels));
+        const bool copiedBackup =
+            !freeze && panelHost.KeepFrame(frame ? frame : panelSource, panelHost.HasVisibleGlassScreenPanelOnCaptureMonitor(snap.panels));
         const double p0 = ElapsedMs(t0);
         const PanelGlassHost::RenderResult pr =
             panelHost.Render(snap.panels, snap.settings, snap.monitor, snap.scale, panelSource, tick, capture.KeepsOwnWindowsOut());
@@ -367,8 +370,8 @@ struct BarRender {
         if (!snap.panels.empty())
             stats.panelsMs.push_back(ElapsedMs(t0) - p0);
         hidden = nullptr;
-        // Submit the copies from the duplicated frame before handing it back.
-        if (frame != nullptr || copiedBackup || pr.gpuSubmitted) {
+        // Submit the copies and comparisons queued for backup or panels before releasing the frame.
+        if (copiedBackup || pr.gpuSubmitted) {
             gpu.context->Flush();
             ++stats.flushes;
         }
@@ -548,7 +551,8 @@ struct BarRender {
         ID3D11Texture2D* panelSource = source.get();
         if (!panelSource && panelHost.HasAnyVisibleScreenPanel(snap.panels) && !panelHost.BackupFrame())
             panelSource = freeze ? frozen.get() : capture.Again();
-        const bool copiedBackup = !freeze && panelHost.KeepFrame(frame ? frame : panelSource, panelHost.HasScreenPanelOnCaptureMonitor(snap.panels));
+        const bool copiedBackup =
+            !freeze && panelHost.KeepFrame(frame ? frame : panelSource, panelHost.HasVisibleGlassScreenPanelOnCaptureMonitor(snap.panels));
         const double p0 = ElapsedMs(t0);
         const PanelGlassHost::RenderResult pr =
             panelHost.Render(snap.panels, snap.settings, snap.monitor, snap.scale, panelSource, tick, capture.KeepsOwnWindowsOut());
@@ -700,9 +704,12 @@ struct BarRender {
             GetLocalTime(&t);
             idle = DWORD(1000 - t.wMilliseconds) + 16;
         }
-        const bool pollCapture = (!paused && capture.RequiresPolling()) || panelHost.AnyCaptureRequiresPolling();
+        const bool pollPrimary = !paused && capture.RequiresPolling() && (snap.visible || panelHost.HasVisibleGlassScreenPanelOnCaptureMonitor(snap.panels));
+        const bool pollCapture = pollPrimary || panelHost.AnyCaptureRequiresPolling();
         if (!anyScreenPaused && pollCapture)
             idle = std::min<DWORD>(idle, 16);
+        else if (!anyScreenPaused && !paused && capture.RequiresPolling())
+            idle = std::min<DWORD>(idle, 250);
         if (panelHost.InkDue())
             idle = std::min<DWORD>(idle, 250);
         const bool readback = renderer.ReadbackPending() || panelHost.AnyReadbackPending();

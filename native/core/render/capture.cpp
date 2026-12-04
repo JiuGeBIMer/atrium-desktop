@@ -79,53 +79,64 @@ MonitorCapture::~MonitorCapture() { Stop(); }
 
 bool MonitorCapture::Start(bool throwOnError)
 {
-    auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-    wgc::GraphicsCaptureItem item{nullptr};
-    HRESULT hr = interop->CreateForMonitor(monitor_, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(item));
-    if (FAILED(hr) || !item) {
-        if (throwOnError)
-            winrt::check_hresult(FAILED(hr) ? hr : E_FAIL);
-        Log(L"capture: CreateForMonitor failed on resume (0x%08X)", static_cast<unsigned>(hr));
-        lost_ = true;
-        return false;
-    }
-
-    auto dxgi = gpu_.device.as<IDXGIDevice>();
-    winrt::com_ptr<::IInspectable> inspectable;
-    hr = CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), inspectable.put());
-    if (FAILED(hr)) {
-        if (throwOnError)
-            winrt::check_hresult(hr);
-        Log(L"capture: CreateDirect3D11DeviceFromDXGIDevice failed on resume (0x%08X)", static_cast<unsigned>(hr));
-        lost_ = true;
-        return false;
-    }
-    device_ = inspectable.as<wgd::Direct3D11::IDirect3DDevice>();
-
-    size_ = item.Size();
-    if (!throwOnError && (size_.Width <= 0 || size_.Height <= 0)) {
-        device_ = nullptr;
-        lost_ = true;
-        return false;
-    }
-    // One buffer: each frame is closed right after its ROI is copied, and a
-    // full-monitor buffer costs 4 bytes per pixel (25 MB at 3200x2000).
-    pool_ = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(device_, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, kBuffers, size_);
-    active_ = std::make_shared<std::atomic<bool>>(true);
-    token_ = pool_.FrameArrived([active = active_, frameEvent = frameEvent_](auto&&, auto&&) {
-        if (active->load(std::memory_order_acquire))
-            SetEvent(frameEvent);
-    });
-    session_ = pool_.CreateCaptureSession(item);
-    session_.IsCursorCaptureEnabled(false);
     try {
-        session_.IsBorderRequired(false); // no yellow border
+        auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+        wgc::GraphicsCaptureItem item{nullptr};
+        HRESULT hr = interop->CreateForMonitor(monitor_, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(item));
+        if (FAILED(hr) || !item) {
+            if (throwOnError)
+                winrt::check_hresult(FAILED(hr) ? hr : E_FAIL);
+            Log(L"capture: CreateForMonitor failed on resume (0x%08X)", static_cast<unsigned>(hr));
+            lost_ = true;
+            return false;
+        }
+
+        auto dxgi = gpu_.device.as<IDXGIDevice>();
+        winrt::com_ptr<::IInspectable> inspectable;
+        hr = CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), inspectable.put());
+        if (FAILED(hr)) {
+            if (throwOnError)
+                winrt::check_hresult(hr);
+            Log(L"capture: CreateDirect3D11DeviceFromDXGIDevice failed on resume (0x%08X)", static_cast<unsigned>(hr));
+            lost_ = true;
+            return false;
+        }
+        device_ = inspectable.as<wgd::Direct3D11::IDirect3DDevice>();
+
+        size_ = item.Size();
+        if (size_.Width <= 0 || size_.Height <= 0) {
+            device_ = nullptr;
+            lost_ = true;
+            if (throwOnError)
+                winrt::check_hresult(E_FAIL);
+            return false;
+        }
+        // One buffer: each frame is closed right after its ROI is copied, and a
+        // full-monitor buffer costs 4 bytes per pixel (25 MB at 3200x2000).
+        pool_ = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(device_, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, kBuffers, size_);
+        active_ = std::make_shared<std::atomic<bool>>(true);
+        token_ = pool_.FrameArrived([active = active_, frameEvent = frameEvent_](auto&&, auto&&) {
+            if (active->load(std::memory_order_acquire))
+                SetEvent(frameEvent);
+        });
+        session_ = pool_.CreateCaptureSession(item);
+        session_.IsCursorCaptureEnabled(false);
+        try {
+            session_.IsBorderRequired(false); // no yellow border
+        } catch (const winrt::hresult_error& e) {
+            Log(L"capture: IsBorderRequired(false) rejected: 0x%08X", static_cast<unsigned>(e.code()));
+        }
+        session_.StartCapture();
+        Log(L"capture: monitor %dx%d started (Windows.Graphics.Capture)", size_.Width, size_.Height);
+        return true;
     } catch (const winrt::hresult_error& e) {
-        Log(L"capture: IsBorderRequired(false) rejected: 0x%08X", static_cast<unsigned>(e.code()));
+        Stop();
+        lost_ = true;
+        if (throwOnError)
+            throw;
+        Log(L"capture: MonitorCapture start failed: 0x%08X", static_cast<unsigned>(e.code()));
+        return false;
     }
-    session_.StartCapture();
-    Log(L"capture: monitor %dx%d started (Windows.Graphics.Capture)", size_.Width, size_.Height);
-    return true;
 }
 
 void MonitorCapture::Stop()
@@ -133,12 +144,15 @@ void MonitorCapture::Stop()
     if (active_)
         active_->store(false, std::memory_order_release);
     MonitorCapture::Release();
-    if (pool_)
-        pool_.FrameArrived(token_);
-    if (session_)
-        session_.Close();
-    if (pool_)
-        pool_.Close();
+    try {
+        if (pool_)
+            pool_.FrameArrived(token_);
+        if (session_)
+            session_.Close();
+        if (pool_)
+            pool_.Close();
+    } catch (const winrt::hresult_error&) {
+    }
     session_ = nullptr;
     pool_ = nullptr;
     device_ = nullptr;
@@ -166,28 +180,36 @@ ID3D11Texture2D* MonitorCapture::Acquire()
     if (paused_ || !pool_)
         return nullptr;
     wgc::Direct3D11CaptureFrame latest{nullptr};
-    while (auto f = pool_.TryGetNextFrame()) {
+    try {
+        while (auto f = pool_.TryGetNextFrame()) {
+            if (latest)
+                latest.Close();
+            latest = f;
+        }
+        if (!latest)
+            return nullptr;
+        auto cs = latest.ContentSize();
+        if (cs.Width <= 0 || cs.Height <= 0) {
+            latest.Close();
+            return nullptr;
+        }
+        if (cs.Width != size_.Width || cs.Height != size_.Height) {
+            // Resolution changed: later frames come at the new size.
+            size_ = cs;
+            pool_.Recreate(device_, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, kBuffers, size_);
+            Log(L"capture: monitor resized to %dx%d", size_.Width, size_.Height);
+        }
+        frame_ = latest;
+        auto access = frame_.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+        winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(texture_.put())));
+        return texture_.get();
+    } catch (const winrt::hresult_error&) {
         if (latest)
             latest.Close();
-        latest = f;
-    }
-    if (!latest)
-        return nullptr;
-    auto cs = latest.ContentSize();
-    if (cs.Width <= 0 || cs.Height <= 0) {
-        latest.Close();
+        Release();
+        lost_ = true;
         return nullptr;
     }
-    if (cs.Width != size_.Width || cs.Height != size_.Height) {
-        // Resolution changed: later frames come at the new size.
-        size_ = cs;
-        pool_.Recreate(device_, wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized, kBuffers, size_);
-        Log(L"capture: monitor resized to %dx%d", size_.Width, size_.Height);
-    }
-    frame_ = latest;
-    auto access = frame_.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
-    winrt::check_hresult(access->GetInterface(IID_PPV_ARGS(texture_.put())));
-    return texture_.get();
 }
 
 void MonitorCapture::Release()

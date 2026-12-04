@@ -19,6 +19,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <map>
@@ -59,6 +60,9 @@ bool MatchesWeChatCellName(const std::wstring& cellName, const std::wstring& cha
 std::vector<Notice> DiffWeChatRows(const std::vector<std::pair<std::wstring, WeChatRow>>& rows, bool baseline, bool blockOfficial,
                                    std::map<std::wstring, WeChatChatState>& states, bool allowOpenSummary = true);
 int SumWeChatUnread(const std::vector<std::pair<std::wstring, WeChatRow>>& rows, bool blockOfficial);
+void AcknowledgeWeChatUnread(const std::map<std::wstring, WeChatChatState>& states, std::map<std::wstring, int>& ackedUnread);
+int ComputeWeChatBadgeUnread(const std::vector<std::pair<std::wstring, WeChatRow>>& rows, bool blockOfficial, bool acknowledgeAll,
+                             std::map<std::wstring, int>& ackedUnread);
 
 enum class WeChatBusyState { None, Foreground, ForegroundShown, Dialog };
 
@@ -114,6 +118,25 @@ public:
         return readingPids_.contains(pid);
     }
     int Unread() const { return unread_; }
+    int UnreadForPid(DWORD pid) const
+    {
+        if (pid == 0)
+            return unread_;
+        std::lock_guard lock(readingMu_);
+        const auto it = unreadByPid_.find(pid);
+        return it != unreadByPid_.end() ? it->second : 0;
+    }
+    bool HasOtherPid(DWORD pid) const
+    {
+        std::lock_guard lock(readingMu_);
+        const auto other = [pid](DWORD p) { return p != 0 && p != pid; };
+        return std::ranges::any_of(readingPids_, other) || std::ranges::any_of(unreadByPid_, [&](const auto& kv) { return other(kv.first); });
+    }
+    std::map<DWORD, int> UnreadSnapshot() const
+    {
+        std::lock_guard lock(readingMu_);
+        return unreadByPid_;
+    }
     // wechatBlockOfficial: no cards or badge count for the official accounts' rows.
     void SetBlockOfficial(bool on)
     {
@@ -127,16 +150,21 @@ public:
             SetEvent(wake_);
     }
     void OpenChat(const std::wstring& chat, DWORD pid = 0);
+    void OnForegroundChanged()
+    {
+        if (wake_)
+            SetEvent(wake_);
+    }
 
 private:
     struct WeChatInstance;
     struct LoopState;
     void Run();
-    void PublishStatus(std::set<DWORD> activeReading, int totalUnread);
+    void PublishStatus(std::set<DWORD> activeReading, std::map<DWORD, int> unreadByPid, int totalUnread);
     void HandlePendingOpen(IUIAutomation* uia, IUIAutomationCondition* cells, LoopState& loop);
-    void PublishInstanceRows(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy, const std::vector<std::pair<std::wstring, WeChatRow>>& rows,
-                             int nextState);
-    bool PollInstanceDb(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy);
+    void PublishInstanceRows(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy, bool mainForeground,
+                             const std::vector<std::pair<std::wstring, WeChatRow>>& rows, int nextState);
+    bool PollInstanceDb(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy, bool mainForeground);
     bool PollInstance(IUIAutomation* uia, IUIAutomationCondition* cells, WeChatInstance& inst, LoopState& loop, DWORD& nextWaitMs);
     DWORD StepInstances(IUIAutomation* uia, IUIAutomationCondition* cells, IUIAutomationCacheRequest* cache, LoopState& loop, ULONGLONG tick);
     HWND notify_;
@@ -152,6 +180,7 @@ private:
     std::atomic<ULONGLONG> lastFlash_{0}; // GetTickCount64 of WeChat's last flash (Wake)
     mutable std::mutex readingMu_;
     std::set<DWORD> readingPids_;
+    std::map<DWORD, int> unreadByPid_;
     std::mutex openMu_;
     std::wstring pendingOpenChat_;
     DWORD pendingOpenPid_ = 0;

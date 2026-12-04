@@ -7,7 +7,7 @@ using Windows.UI;
 
 namespace Atrium.Settings;
 
-// An app kept on the menu bar (menuBarApps): its icon and name, and a button that takes it off.
+// An app kept on the menu bar (menuBarApps): its icon and name, and buttons to reorder or remove it.
 public sealed partial class MenuBarAppVm : AppRowVm
 {
     private readonly MainWindow _owner;
@@ -16,13 +16,29 @@ public sealed partial class MenuBarAppVm : AppRowVm
     {
         _owner = owner;
         App = app;
-        Title = app.Name.Length > 0 ? app.Name : System.IO.Path.GetFileNameWithoutExtension(app.Path);
+        Title = app.Name.Length > 0 ? app.Name : app.Path.Length > 0 ? System.IO.Path.GetFileNameWithoutExtension(app.Path) : app.Aumid;
+        if (Title.Length == 0) Title = app.Aumid;
         IconSource = app.Path.Length > 0 ? app.Path : @"shell:AppsFolder\" + app.Aumid;
+        UpName = Loc.F("Move up {0}", Title);
+        DownName = Loc.F("Move down {0}", Title);
         RemoveName = Loc.F("Remove {0}", Title);
     }
 
     internal PinnedApp App { get; }
+    public string UpName { get; }
+    public string DownName { get; }
     public string RemoveName { get; }
+    public bool CanUp { get; private set { if (field != value) { field = value; Raise(nameof(CanUp)); } } }
+    public bool CanDown { get; private set { if (field != value) { field = value; Raise(nameof(CanDown)); } } }
+
+    internal void SetPosition(int index, int count)
+    {
+        CanUp = index > 0;
+        CanDown = index < count - 1;
+    }
+
+    public void MoveUp() => _owner.MoveMenuBarApp(this, -1);
+    public void MoveDown() => _owner.MoveMenuBarApp(this, 1);
     public void Remove() => _owner.RemoveMenuBarApp(this);
 }
 
@@ -38,6 +54,7 @@ public sealed partial class MainWindow
     {
         MainMenuBar.AddAppsButton.Click += OnAddMenuBarApps;
         MainMenuBar.MenuBarAppList.ItemsSource = _menuBarApps;
+        MainMenuBar.MenuBarAppsDragCompleted += OnMenuBarAppsDragCompleted;
         SideMenuBar.MenuBarSwitch.Toggled += OnMenuBarToggled;
         foreach (var style in new[] { SideMenuBar.MenuBarLight, SideMenuBar.MenuBarDark, SideMenuBar.MenuBarTransparent, SideMenuBar.MenuBarSystem })
             style.Checked += OnMenuBarStyleChecked;
@@ -74,13 +91,18 @@ public sealed partial class MainWindow
     private async Task LoadMenuBarIconAsync(MenuBarAppVm vm)
     {
         await LoadRowIconAsync(vm);
+        if (_updatesClosed || _session.Closed) return;
         RefreshMenuBarPreview(); // the strip shows it too
     }
 
     private void RefreshMenuBarApps()
     {
-        // No group at all while none is kept: the add button above says what goes there.
-        MainMenuBar.MenuBarAppsGroup.Visibility = _menuBarApps.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        for (int i = 0; i < _menuBarApps.Count; i++)
+            _menuBarApps[i].SetPosition(i, _menuBarApps.Count);
+        bool empty = _menuBarApps.Count == 0;
+        MainMenuBar.MenuBarAppsEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        MainMenuBar.MenuBarAppList.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        MainMenuBar.MenuBarAppCount.Text = $"{_menuBarApps.Count} / {BarSettings.MaxMenuBarApps}";
     }
 
     private void SyncMenuBarApps()
@@ -91,10 +113,36 @@ public sealed partial class MainWindow
         Changed();
     }
 
+    internal void MoveMenuBarApp(MenuBarAppVm vm, int delta)
+    {
+        int index = _menuBarApps.IndexOf(vm), to = index + delta;
+        if (index < 0 || to < 0 || to >= _menuBarApps.Count) return;
+        _menuBarApps.Move(index, to);
+        SyncMenuBarApps();
+        FocusRowButton(MainMenuBar.MenuBarAppList, vm, delta < 0 ? "up" : "down");
+    }
+
     internal void RemoveMenuBarApp(MenuBarAppVm vm)
     {
-        if (_menuBarApps.Remove(vm)) SyncMenuBarApps();
+        int index = _menuBarApps.IndexOf(vm);
+        if (index < 0) return;
+        _menuBarApps.RemoveAt(index);
+        SyncMenuBarApps();
+        if (_menuBarApps.Count > 0)
+            FocusRowButton(MainMenuBar.MenuBarAppList, _menuBarApps[Math.Min(index, _menuBarApps.Count - 1)], "remove");
     }
+
+    private void OnMenuBarAppsDragCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    {
+        var order = _menuBarApps.Select(v => v.App).ToList();
+        if (order.SequenceEqual(CurrentSettings.MenuBarApps)) return;
+        SyncMenuBarApps();
+    }
+
+    private static bool SameMenuBarAppIdentity(PinnedApp a, PinnedApp b) =>
+        string.Equals(a.Path, b.Path, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(a.Aumid, b.Aumid, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(a.Args, b.Args, StringComparison.OrdinalIgnoreCase);
 
     // Chosen in Launchpad, as apps are chosen for its categories; each once, at most MaxMenuBarApps.
     private async void OnAddMenuBarApps(object sender, RoutedEventArgs e)
@@ -103,13 +151,14 @@ public sealed partial class MainWindow
         button.IsEnabled = false;
         List<PickedApp>? picked;
         try { picked = await _client.PickAppsAsync("menubar"); }
-        finally { button.IsEnabled = true; }
+        finally { if (!_updatesClosed && !_session.Closed) button.IsEnabled = true; }
+        if (_updatesClosed || _session.Closed) return;
         bool added = false;
         foreach (var app in picked ?? [])
         {
             if (_menuBarApps.Count >= BarSettings.MaxMenuBarApps) break;
             var pin = app.Pin;
-            if (_menuBarApps.Any(vm => vm.App == pin)) continue;
+            if (_menuBarApps.Any(vm => SameMenuBarAppIdentity(vm.App, pin))) continue;
             var vm = new MenuBarAppVm(this, pin);
             _menuBarApps.Add(vm);
             _ = LoadMenuBarIconAsync(vm);
@@ -169,7 +218,7 @@ public sealed partial class MainWindow
         foreach (string id in MenuBarLeftButtons.Where(CurrentSettings.MenuBarItems.Contains))
             MainMenuBar.MenuBarPreviewLeft.Children.Add(Label(Loc.T(id == "settings" ? "Settings" : "Files")));
         MainMenuBar.MenuBarPreviewRight.Children.Clear();
-        foreach (var vm in _menuBarApps) // the kept apps, left of the entries
+        foreach (var vm in _menuBarApps.Where(v => v.Icon != null)) // the kept apps, left of the entries
             MainMenuBar.MenuBarPreviewRight.Children.Add(new Image { Source = vm.Icon, Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center });
         // The entries drawn as the menu bar draws them (MenuBar::PaintEntry), at its sizes.
         foreach (string id in CurrentSettings.MenuBarItems.Where(id => id is not ("atrium" or "settings" or "files")))

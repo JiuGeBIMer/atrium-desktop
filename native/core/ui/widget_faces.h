@@ -122,6 +122,9 @@ struct WidgetHit {
 constexpr float kReminderTop = 42, kReminderRow = 27, kReminderBottom = 14;
 float ReminderScrollMax(const WidgetContent& content, WidgetSize size);
 
+bool ResolveWidgetTimeZone(const std::wstring& zoneKey, SYSTEMTIME& out);
+SYSTEMTIME ApplyUtcOffsetSeconds(const SYSTEMTIME& utc, int offsetSeconds);
+
 // Paints the content over the widget's glass (the face and the ink of `material` included).
 // A weather symbol (WMO `code`) of `size` DIP centred on (cx, cy), in the one colour `ink` (the menu bar's).
 void PaintWeatherSymbol(Canvas& c, int code, bool day, float cx, float cy, float size, D2D1_COLOR_F ink);

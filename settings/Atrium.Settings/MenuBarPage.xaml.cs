@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Windows.Foundation;
 
 namespace Atrium.Settings;
 
@@ -11,8 +12,13 @@ public sealed partial class MenuBarPage : UserControl
         InitializeComponent();
     }
 
+    internal event TypedEventHandler<ListViewBase, DragItemsCompletedEventArgs>? MenuBarAppsDragCompleted;
+
+    private void OnMenuBarAppsDragCompleted(ListViewBase sender, DragItemsCompletedEventArgs args) =>
+        MenuBarAppsDragCompleted?.Invoke(sender, args);
+
     private void OnLocalizeTemplate(object sender, RoutedEventArgs e)
     {
-        if (sender is DependencyObject root) Loc.Localize(root);
+        if (sender is DependencyObject root) Loc.LocalizeTemplateControls(root);
     }
 }

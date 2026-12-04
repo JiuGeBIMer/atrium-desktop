@@ -79,4 +79,44 @@ inline bool StageMergeGroups(std::vector<std::wstring>& stage, std::vector<std::
     return true;
 }
 
+// Replaces `stage` with `nextStage` after `parkedLeft` (parked keys that belonged to `stage`,
+// ordered frontmost-first) and `parkedOthers` (parked keys from outside `stage`, ordered
+// frontmost-first) have been parked. All keys in `parkedLeft` stay together in a single strip
+// group at the front of `recent`, followed by each key in `parkedOthers` on its own card.
+inline std::vector<std::vector<std::wstring>> StageApplyReplacedGroups(std::vector<std::vector<std::wstring>>& recent, std::vector<std::wstring>& stage,
+                                                                       const std::vector<std::wstring>& nextStage, const std::vector<std::wstring>& parkedLeft,
+                                                                       const std::vector<std::wstring>& parkedOthers)
+{
+    auto has = [](const std::vector<std::wstring>& set, const std::wstring& key) { return std::ranges::find(set, key) != set.end(); };
+    auto appendUnique = [&](std::vector<std::wstring>& dst, const std::wstring& key) {
+        if (!key.empty() && !has(dst, key))
+            dst.push_back(key);
+    };
+
+    std::vector<std::vector<std::wstring>> added;
+    std::vector<std::wstring> leftGroup;
+    for (const std::wstring& k : parkedLeft)
+        appendUnique(leftGroup, k);
+    if (!leftGroup.empty())
+        added.push_back(std::move(leftGroup));
+
+    for (const std::wstring& k : parkedOthers) {
+        if (k.empty() || std::ranges::any_of(added, [&](const auto& group) { return has(group, k); }))
+            continue;
+        added.push_back(std::vector<std::wstring>{k});
+    }
+
+    std::vector<std::wstring> next;
+    for (const std::wstring& k : nextStage)
+        appendUnique(next, k);
+
+    auto placed = [&](const std::wstring& k) { return has(next, k) || std::ranges::any_of(added, [&](const auto& group) { return has(group, k); }); };
+    for (auto& set : recent)
+        std::erase_if(set, placed);
+    std::erase_if(recent, [](const auto& set) { return set.empty(); });
+    recent.insert(recent.begin(), added.begin(), added.end());
+    stage = std::move(next);
+    return added;
+}
+
 } // namespace atrium

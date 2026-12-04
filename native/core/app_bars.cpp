@@ -92,9 +92,13 @@ void ApplyNotificationSources(const Settings& s, bool badgesChanged)
         g_app.wechat->SetPostCards(s.notifyWeChat);
         g_app.wechat->SetReadDb(s.wechatReadDb);
     }
-    if (badgesChanged && g_app.tasks && g_app.bar) {
-        const std::vector<TaskItem> items = BarItems();
-        ForBars([&](Bar& bar) { bar.SetItems(items); });
+    if (badgesChanged) {
+        if (!s.barBadges)
+            g_app.messengerBadges.ClearAll();
+        if (g_app.tasks && g_app.bar) {
+            const std::vector<TaskItem> items = BarItems();
+            ForBars([&](Bar& bar) { bar.SetItems(items); });
+        }
     }
     if (s.bar && s.notifyFeishu && !g_app.feishu)
         g_app.feishu = std::make_unique<FeishuSource>(g_app.host, WM_NOTICE);
@@ -120,6 +124,14 @@ void ApplyDesktopAndSystemSettings(const Settings& s)
     g_app.widgets->SetMaterial(s.widgetMaterial == L"dusk"  ? WidgetMaterial::Dusk :
                                s.widgetMaterial == L"color" ? WidgetMaterial::Color :
                                                               WidgetMaterial::Glass);
+    WidgetLocationConfig widgetLoc;
+    widgetLoc.manual = s.widgetLocationMode == L"manual";
+    widgetLoc.country = s.widgetLocationCountry;
+    widgetLoc.region = s.widgetLocationRegion;
+    widgetLoc.city = s.widgetLocationCity;
+    widgetLoc.coords = s.widgetLocationCoords;
+    widgetLoc.timezone = s.widgetLocationTimezone;
+    g_app.widgets->SetLocation(widgetLoc);
     g_app.widgets->SetEnabled(s.widgets);
     g_app.widgetsOn = s.widgets;
 
@@ -262,8 +274,12 @@ void ApplyShellSettings(const Settings& s)
 // Applies settings to the bar and the task model.
 void ApplySettings(const Settings& s)
 {
-    if (SetLanguage(s.language) && g_app.widgets)
-        g_app.widgets->ReloadLanguage();
+    if (SetLanguage(s.language)) {
+        if (g_app.widgets)
+            g_app.widgets->ReloadLanguage();
+        if (g_app.menuBar)
+            g_app.menuBar->ReloadLanguage();
+    }
     ApplyImeSettings(s);
     const bool badgesChanged = g_app.displaySettings.barBadges != s.barBadges;
     g_app.desktopDisplay = s.desktopDisplay;
@@ -282,8 +298,20 @@ void ApplySettings(const Settings& s)
     g_app.tasks->SetShowRunning(s.showRunning);
     ApplyDesktopAndSystemSettings(s);
     SyncDisplayBars(s);
-    if (g_app.menuBar)
+    if (g_app.menuBar) {
+        WeatherLocationOverride weatherLoc;
+        weatherLoc.manual = s.widgetLocationMode == L"manual";
+        weatherLoc.country = s.widgetLocationCountry;
+        weatherLoc.region = s.widgetLocationRegion;
+        weatherLoc.city = s.widgetLocationCity;
+        double lat = 0, lon = 0;
+        if (ParseWeatherCoords(s.widgetLocationCoords, lat, lon)) {
+            weatherLoc.lat = lat;
+            weatherLoc.lon = lon;
+        }
+        g_app.menuBar->SetWeatherLocation(weatherLoc);
         g_app.menuBar->Apply(s.menuBar, ParseMenuBarStyle(s.menuBarStyle), s.menuBarItems, s.menuBarApps);
+    }
     if (g_app.barOn != s.bar) {
         g_app.barOn = s.bar;
         if (!s.bar)
@@ -379,6 +407,61 @@ void ConfigureBar(Bar& bar)
     bar.onDropLayoutChanged = [] { SyncDesktopDropBars(); };
 }
 
+int WeChatBadgeForWindows(const std::vector<HWND>& windows, const std::vector<DWORD>& otherWeChatPids, bool wechatLive, int wechatUnread)
+{
+    std::vector<DWORD> pids;
+    for (HWND hw : windows) {
+        DWORD pid = 0;
+        if (GetWindowThreadProcessId(hw, &pid) && pid != 0 && std::ranges::find(pids, pid) == pids.end())
+            pids.push_back(pid);
+    }
+    int total = 0;
+    std::set<DWORD> summed;
+    for (DWORD pid : pids) {
+        summed.insert(pid);
+        total += (g_app.wechat && g_app.wechat->ReadingPid(pid)) ? g_app.wechat->UnreadForPid(pid) : g_app.messengerBadges.ExactCount(Messenger::WeChat, pid);
+    }
+    auto unclaimed = [&](DWORD pid) { return pid != 0 && !summed.contains(pid) && std::ranges::find(otherWeChatPids, pid) == otherWeChatPids.end(); };
+    if (g_app.wechat) {
+        for (const auto& [pid, cnt] : g_app.wechat->UnreadSnapshot())
+            if (unclaimed(pid) && summed.insert(pid).second)
+                total += cnt;
+    } else if (pids.empty() && wechatLive) {
+        total += wechatUnread;
+    }
+    for (DWORD pid : g_app.messengerBadges.Pids(Messenger::WeChat))
+        if (unclaimed(pid) && summed.insert(pid).second && !(g_app.wechat && g_app.wechat->ReadingPid(pid)))
+            total += g_app.messengerBadges.ExactCount(Messenger::WeChat, pid);
+    return total + g_app.messengerBadges.ExactCount(Messenger::WeChat, 0);
+}
+
+void ApplyBarItemStatus(TaskItem& t, Messenger messenger, const std::wstring& exe, const std::vector<std::wstring>& flashing, bool badgesOn, bool wechatLive,
+                        int wechatUnread, const std::vector<DWORD>& allWeChatItemPids)
+{
+    if (!t.attention && !flashing.empty()) {
+        if (!exe.empty())
+            t.attention = std::ranges::find(flashing, exe) != flashing.end();
+        else if (messenger != Messenger::None)
+            t.attention = std::ranges::any_of(flashing, [messenger](const std::wstring& f) { return MessengerOfProgram(f) == messenger; });
+    }
+    if (!badgesOn || messenger == Messenger::None)
+        return;
+    int msgBadge = 0;
+    if (messenger != Messenger::WeChat) {
+        msgBadge = g_app.messengerBadges.Count(messenger);
+    } else {
+        std::vector<DWORD> otherPids = allWeChatItemPids;
+        for (HWND hw : t.windows) {
+            DWORD pid = 0;
+            if (GetWindowThreadProcessId(hw, &pid) && pid != 0)
+                std::erase(otherPids, pid);
+        }
+        msgBadge = WeChatBadgeForWindows(t.windows, otherPids, wechatLive, wechatUnread);
+    }
+    if (msgBadge > 0)
+        t.badge = std::max(t.badge, msgBadge);
+}
+
 // The bar's items, lit for attention also where an app's tray icon flashes (QQ and WeChat flash
 // theirs for a new message while they sit in the tray, with no window to flash).
 std::vector<TaskItem> BarItems()
@@ -390,26 +473,31 @@ std::vector<TaskItem> BarItems()
             t.badge = 0;
     }
     const std::vector<std::wstring> flashing = g_app.tray ? g_app.tray->Flashing() : std::vector<std::wstring>{};
-    const int wechatUnread = (badgesOn && g_app.wechat) ? g_app.wechat->Unread() : 0;
-    if (flashing.empty() && wechatUnread <= 0)
+    const bool wechatLive = badgesOn && g_app.wechat && g_app.wechat->Reading();
+    const int wechatUnread = wechatLive ? g_app.wechat->Unread() : 0;
+    const bool anyMessengerBadges =
+        badgesOn &&
+        (wechatUnread > 0 || std::ranges::any_of(std::array{Messenger::WeChat, Messenger::QQ, Messenger::Feishu, Messenger::WeCom, Messenger::DingTalk},
+                                                 [](Messenger m) { return g_app.messengerBadges.Count(m) > 0; }));
+    if (flashing.empty() && !anyMessengerBadges)
         return items;
-    for (TaskItem& t : items) {
-        const bool needFlash = !t.attention && !flashing.empty();
-        const bool needWeChat = wechatUnread > 0;
-        if (!needFlash && !needWeChat)
-            continue;
-        const PinnedApp pin = g_app.tasks->PinFor(t.key);
+    std::vector<DWORD> allWeChatItemPids;
+    std::vector<std::pair<Messenger, std::wstring>> itemMeta;
+    itemMeta.reserve(items.size());
+    for (const TaskItem& t : items) {
         std::wstring exe;
-        const Messenger messenger = ItemMessenger(t, pin, exe);
-        if (needFlash) {
-            if (!exe.empty())
-                t.attention = std::ranges::find(flashing, exe) != flashing.end();
-            else if (messenger != Messenger::None)
-                t.attention = std::ranges::any_of(flashing, [messenger](const std::wstring& f) { return MessengerOfProgram(f) == messenger; });
+        const Messenger messenger = ItemMessenger(t, g_app.tasks->PinFor(t.key), exe);
+        if (messenger == Messenger::WeChat) {
+            for (HWND hw : t.windows) {
+                DWORD pid = 0;
+                if (GetWindowThreadProcessId(hw, &pid) && pid != 0 && std::ranges::find(allWeChatItemPids, pid) == allWeChatItemPids.end())
+                    allWeChatItemPids.push_back(pid);
+            }
         }
-        if (needWeChat && messenger == Messenger::WeChat)
-            t.badge = std::max(t.badge, wechatUnread);
+        itemMeta.emplace_back(messenger, std::move(exe));
     }
+    for (size_t i = 0; i < items.size(); ++i)
+        ApplyBarItemStatus(items[i], itemMeta[i].first, itemMeta[i].second, flashing, badgesOn, wechatLive, wechatUnread, allWeChatItemPids);
     return items;
 }
 

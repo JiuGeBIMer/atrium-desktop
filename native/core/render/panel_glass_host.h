@@ -44,6 +44,11 @@ GlassParams ParamsFor(const Settings& s, float scale, float insetDip = 14.f);
 float GlassLuma(const Settings& s, float backdrop);
 void PanelParams(const Settings& s, float scale, const GlassPanel& p, std::vector<GlassParams>& out);
 
+inline bool PanelHasVisibleGlass(const GlassPanel& p)
+{
+    return p.shapes.empty() || std::ranges::any_of(p.shapes, [](const GlassShape& s) { return s.fade < 1.f; });
+}
+
 class PanelGlassHost {
 public:
     enum class StepResult { Ok, Exit, Retry };
@@ -64,6 +69,7 @@ public:
     ~PanelGlassHost() = default;
 
     bool HasScreenPanelOnCaptureMonitor(const std::vector<GlassPanel>& panels) const;
+    bool HasVisibleGlassScreenPanelOnCaptureMonitor(const std::vector<GlassPanel>& panels) const;
     bool HasAnyVisibleScreenPanel(const std::vector<GlassPanel>& panels) const;
     bool KeepFrame(ID3D11Texture2D* frame, bool hasScreenPanel);
     ID3D11Texture2D* BackupFrame() const { return lastFrame_.get(); }
@@ -105,6 +111,8 @@ private:
         bool pendingFresh = false;
         double uncoveredSinceMs = 0.0;
         double readyStalledSinceMs = 0.0;
+        unsigned stallRecreates = 0;
+        double inkBackdropMs = -1e9;
         uint64_t drawnTick = 0; // the compositor frame it was last drawn in
         bool dark = false;
         InkGrid grid;         // ink region by region (published for the popup)

@@ -42,6 +42,14 @@ Launchpad::Launchpad(HINSTANCE instance, AppCatalog& catalog) : surface_(instanc
     surface_.onDismiss = [this] { Close(false); };
 }
 
+Launchpad::~Launchpad()
+{
+    if (mouseWatcherToken_ > 0)
+        KeyboardHook::Instance().RemoveMouseDownWatcher(std::exchange(mouseWatcherToken_, 0));
+    if (auto done = std::exchange(pickDone_, {}))
+        done(std::nullopt);
+}
+
 void Launchpad::Open(RECT work, HWND previous)
 {
     if (auto done = std::exchange(pickDone_, {})) // opened anew while apps were chosen for another list

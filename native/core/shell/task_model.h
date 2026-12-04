@@ -69,6 +69,7 @@ public:
     // A window flashed for attention (HSHELL_FLASH), also a hidden one (WeChat in the tray flashes
     // its window for a message); called on the UI thread, while that window is not in front.
     void SetOnFlash(std::function<void(HWND)> onFlash);
+    void SetOnForeground(std::function<void(HWND)> onForeground);
 
     // Icon for an item at `sizePx` (square), cached per key and size. Never
     // blocks for long: returns empty until loaded, then onChanged fires.
@@ -148,7 +149,7 @@ bool IsPackagedPath(const std::wstring& path);
 std::wstring PackagedAumidForExe(const std::wstring& exe);
 std::wstring TaskProcessImagePath(HANDLE process);
 // The hidden main window of a running exe (an app closed to its tray icon), or null.
-HWND FindHiddenMainWindowForExe(const std::wstring& exe);
+HWND FindHiddenMainWindowForExe(const std::wstring& exe, DWORD targetPid = 0);
 bool ExecTaskLaunch(const std::wstring& file, const std::wstring& args, const std::wstring& dir, bool noAsync = false);
 bool ProcessRuns(const std::wstring& exe);
 std::optional<LaunchPlan> BuildLaunchPlan(const PinnedApp* pin, const std::wstring& aumid, const std::wstring& exePath, const std::wstring& key,

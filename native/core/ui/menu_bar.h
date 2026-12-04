@@ -55,6 +55,8 @@ public:
     void RefreshDisplays();
     void SetStatus(const SystemStatus& status);
     void SetIme(const std::wstring& glyph);
+    void SetWeatherLocation(const WeatherLocationOverride& location);
+    void ReloadLanguage();
     // The bar's glass on screen (popups open below it), and an entry's ("#control", "#clock").
     RECT BarRect() const { return rect_; }
     RECT EntryRect(const std::wstring& key) const;
@@ -123,6 +125,7 @@ private:
     winrt::com_ptr<IDWriteFactory> dwrite_; // measuring the titles
     std::unique_ptr<WeatherSource> weatherSource_;
     Weather weather_;
+    WeatherLocationOverride weatherLocation_;
     // Bluetooth: read on a worker every little while (the radio APIs block).
     std::thread radioThread_;
     HANDLE radioQuit_ = nullptr;

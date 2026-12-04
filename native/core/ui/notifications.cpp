@@ -118,6 +118,24 @@ void Notifications::SetRadius(float dip)
 
 int Notifications::Unread() const { return int(std::ranges::count_if(notices_, &Notice::unread)); }
 
+bool Notifications::MarkMessengerRead(Messenger m, DWORD pid)
+{
+    if (m == Messenger::None)
+        return false;
+    bool changed = false;
+    for (Notice& n : notices_) {
+        if (!n.unread || MessengerOfNotice(n.source, n.app, n.appId) != m)
+            continue;
+        if (pid != 0 && n.pid != 0 && n.pid != pid)
+            continue;
+        n.unread = false;
+        changed = true;
+    }
+    if (changed)
+        Changed();
+    return changed;
+}
+
 int Notifications::QuietState() const
 {
     if (dnd_)
@@ -260,16 +278,30 @@ void Notifications::PanelsChanged()
 
 void Notifications::HidePopup(const wchar_t* why)
 {
+    bool swept = false;
+    if (!center_.surface->Visible()) {
+        KillTimer(popup_.surface->Hwnd(), kSweepTimer);
+        for (const auto& kv : leaving_) {
+            const uint64_t id = kv.first;
+            std::erase_if(notices_, [id](const Notice& n) { return n.id == id; });
+            swept = true;
+        }
+        leaving_.clear();
+    }
     if (!popup_.surface->Visible()) {
         // Cards held back by an open panel are dropped too (they stay in the list).
         KillTimer(popup_.surface->Hwnd(), kHoldTimer);
         popupIds_.clear();
+        if (swept)
+            Changed();
         return;
     }
     KillTimer(popup_.surface->Hwnd(), kPopupTimer);
     popup_.surface->Hide();
     popupIds_.clear();
     Log(L"notify: popup hidden (%s)", why);
+    if (swept)
+        Changed();
 }
 
 void Notifications::ToggleCenter(bool expand)

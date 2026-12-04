@@ -183,6 +183,13 @@ bool PanelGlassHost::HasScreenPanelOnCaptureMonitor(const std::vector<GlassPanel
         panels, [this](const GlassPanel& p) { return p.visible && !p.desktop && MonitorFromRect(&p.window, MONITOR_DEFAULTTONEAREST) == captureMonitor_; });
 }
 
+bool PanelGlassHost::HasVisibleGlassScreenPanelOnCaptureMonitor(const std::vector<GlassPanel>& panels) const
+{
+    return std::ranges::any_of(panels, [this](const GlassPanel& p) {
+        return p.visible && !p.desktop && PanelHasVisibleGlass(p) && MonitorFromRect(&p.window, MONITOR_DEFAULTTONEAREST) == captureMonitor_;
+    });
+}
+
 bool PanelGlassHost::HasAnyVisibleScreenPanel(const std::vector<GlassPanel>& panels) const
 {
     return std::ranges::any_of(panels, [](const GlassPanel& p) { return p.visible && !p.desktop; });
@@ -261,7 +268,12 @@ PanelGlassHost::StepResult PanelGlassHost::SyncPanelCaptures(const std::vector<G
             if (!showOwnWindows_(false))
                 return StepResult::Exit;
             mayShowInCapture_ = false;
-            extra.source = std::make_unique<MonitorCapture>(gpu_, monitor, frameEvent_);
+            try {
+                extra.source = std::make_unique<MonitorCapture>(gpu_, monitor, frameEvent_);
+            } catch (const winrt::hresult_error&) {
+                panelCaptures_.erase(monitor);
+                return StepResult::Retry;
+            }
         }
     }
     const bool canShow =
@@ -289,7 +301,13 @@ PanelGlassHost::StepResult PanelGlassHost::SeedStaticSecondaryCapture(HMONITOR m
     if (!showOwnWindows_(false))
         return StepResult::Exit;
     mayShowInCapture_ = false;
-    extra.source = std::make_unique<MonitorCapture>(gpu_, monitor, frameEvent_);
+    try {
+        extra.source = std::make_unique<MonitorCapture>(gpu_, monitor, frameEvent_);
+    } catch (const winrt::hresult_error&) {
+        extra.source.reset();
+        panelCaptures_.erase(monitor);
+        return StepResult::Retry;
+    }
     return StepResult::Ok;
 }
 
@@ -322,7 +340,10 @@ PanelGlassHost::StepResult PanelGlassHost::AcquirePanelCaptures(const std::vecto
                 texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
                 texDesc.MiscFlags = texDesc.CPUAccessFlags = 0;
                 texDesc.Usage = D3D11_USAGE_DEFAULT;
-                winrt::check_hresult(gpu_.device->CreateTexture2D(&texDesc, nullptr, extra.texture.put()));
+                if (FAILED(gpu_.device->CreateTexture2D(&texDesc, nullptr, extra.texture.put()))) {
+                    extra.source->Release();
+                    return StepResult::Retry;
+                }
                 // Populate the full monitor once so panels opening or moving later during desktop idle never smear edges.
                 gpu_.context->CopyResource(extra.texture.get(), frame);
                 extra.copyBounds = extra.bounds;
@@ -421,8 +442,12 @@ void PanelGlassHost::UpdatePanelBackdrop(PanelState& ps, const GlassPanel& p, ID
         }
         return;
     }
+    const bool inkOnly = !PanelHasVisibleGlass(p);
+    if (inkOnly && r.HasBackdrop() && !moved && (now - ps.inkBackdropMs) < 250.0)
+        return;
     if (ID3D11Texture2D* below = source ? source : (moved || !r.HasBackdrop()) ? lastFrame_.get() : nullptr) {
         r.UpdateBackdrop(below, p.window.left - monitorRect.left, p.window.top - monitorRect.top);
+        ps.inkBackdropMs = now;
         gpuSubmitted = true;
     }
 }
@@ -555,12 +580,14 @@ PanelGlassHost::StepResult PanelGlassHost::RenderSinglePanel(const GlassPanel& p
     }
     // Once per composed frame (a new picture under it or new shapes may come in between),
     // and only when its last frame is on screen; else at the next tick.
+    const double stallTimeoutMs = 1000.0 * double(1U << std::min(ps.stallRecreates, 4U));
     if ((ps.drawnTick == tick && !moved) || !r.Ready()) {
-        if (!r.Ready() && IsPresentReadyStalled(false, now, ps.readyStalledSinceMs, 1000.0)) {
+        if (!r.Ready() && IsPresentReadyStalled(false, now, ps.readyStalledSinceMs, stallTimeoutMs)) {
             Log(L"render: popup glass swap chain stalled; recreating");
             ps.renderer = nullptr;
             ps.ready = false;
             ps.readyStalledSinceMs = 0.0;
+            ++ps.stallRecreates;
             ps.owed = true;
             return StepResult::Ok;
         }
@@ -574,16 +601,18 @@ PanelGlassHost::StepResult PanelGlassHost::RenderSinglePanel(const GlassPanel& p
     if (!r.Present(gp_, nullptr))
         return StepResult::Retry;
     if (r.LastPresentBusy()) {
-        if (IsPresentReadyStalled(false, now, ps.readyStalledSinceMs, 1000.0)) {
+        if (IsPresentReadyStalled(false, now, ps.readyStalledSinceMs, stallTimeoutMs)) {
             Log(L"render: popup glass Present stayed busy; recreating");
             ps.renderer = nullptr;
             ps.ready = false;
             ps.readyStalledSinceMs = 0.0;
+            ++ps.stallRecreates;
         }
         ps.owed = true;
         return StepResult::Ok;
     }
     ps.readyStalledSinceMs = 0.0;
+    ps.stallRecreates = 0;
     gpuSubmitted = true;
     RecordPanelPresent(ps, p, w, h, now, t0, created, t1, moved, newDesktop, under, same);
     return StepResult::Ok;

@@ -104,10 +104,9 @@ int64_t Minutes(const SYSTEMTIME& t)
 }
 
 // The time in a city, and how far it is from here: "今天 +1小时" (half hours as "+5.5小时").
-SYSTEMTIME CityTime(const std::wstring& name, const SYSTEMTIME& now, std::wstring& when)
+SYSTEMTIME CityTime(const std::wstring& name, const SYSTEMTIME& now, const SYSTEMTIME& utc, std::wstring& when)
 {
-    SYSTEMTIME utc, ct = now;
-    GetSystemTime(&utc);
+    SYSTEMTIME ct = now;
     DYNAMIC_TIME_ZONE_INFORMATION z{};
     for (const WorldCity& city : WorldCities())
         if (name == city.name && ZoneInfo(city.zone, z))
@@ -130,6 +129,34 @@ SYSTEMTIME CityTime(const std::wstring& name, const SYSTEMTIME& now, std::wstrin
 }
 
 } // namespace
+
+bool ResolveWidgetTimeZone(const std::wstring& zoneKey, SYSTEMTIME& out)
+{
+    if (zoneKey.empty())
+        return false;
+    DYNAMIC_TIME_ZONE_INFORMATION z{};
+    if (!ZoneInfo(zoneKey.c_str(), z))
+        return false;
+    SYSTEMTIME utc{};
+    GetSystemTime(&utc);
+    return SystemTimeToTzSpecificLocalTimeEx(&z, &utc, &out) != FALSE;
+}
+
+SYSTEMTIME ApplyUtcOffsetSeconds(const SYSTEMTIME& utc, int offsetSeconds)
+{
+    FILETIME ft{};
+    if (!SystemTimeToFileTime(&utc, &ft))
+        return utc;
+    ULARGE_INTEGER ui{ft.dwLowDateTime, ft.dwHighDateTime};
+    const int64_t delta = int64_t(offsetSeconds) * 10000000LL;
+    if (delta < 0 && uint64_t(-delta) > ui.QuadPart)
+        return utc;
+    ui.QuadPart = delta >= 0 ? ui.QuadPart + uint64_t(delta) : ui.QuadPart - uint64_t(-delta);
+    ft.dwLowDateTime = ui.LowPart;
+    ft.dwHighDateTime = ui.HighPart;
+    SYSTEMTIME out{};
+    return FileTimeToSystemTime(&ft, &out) ? out : utc;
+}
 
 const std::vector<WorldCity>& WorldCities()
 {
@@ -225,9 +252,11 @@ void PaintClock(Canvas& c, WidgetSize size, const WidgetContent& content, const 
     // The world clock: four faces, dark where it is night.
     const float colW = (fw - 2 * kPad) / 4, rad = 31;
     const std::vector<std::wstring> cities = WidgetCities(WidgetKind::Clock, content.cities);
+    SYSTEMTIME utc{};
+    GetSystemTime(&utc);
     for (int i = 0; i < 4; ++i) {
         std::wstring when;
-        SYSTEMTIME ct = CityTime(cities[size_t(i)], w.now, when);
+        SYSTEMTIME ct = CityTime(cities[size_t(i)], w.now, utc, when);
         bool night = ct.wHour < 6 || ct.wHour >= 18;
         float cx = kPad + colW * (float(i) + 0.5f), cy = (fh - 2 * rad - 42) / 2 + rad - 2;
         D2D1_COLOR_F face = night ? p.nightFace : p.face, ink = night ? Rgba(0xFFFFFF, 0.96f) : p.text;
@@ -259,9 +288,11 @@ void PaintDigital(Canvas& c, WidgetSize size, const WidgetContent& content, cons
         return;
     const float x0 = kPad + leftW + 8, rowH = (fh - 2 * kPad) / 3;
     const std::vector<std::wstring> cities = WidgetCities(WidgetKind::Digital, content.cities);
+    SYSTEMTIME utc{};
+    GetSystemTime(&utc);
     for (int i = 0; i < 3; ++i) {
         std::wstring when;
-        SYSTEMTIME ct = CityTime(cities[size_t(i)], w.now, when);
+        SYSTEMTIME ct = CityTime(cities[size_t(i)], w.now, utc, when);
         float y = kPad + rowH * float(i);
         if (i > 0)
             c.Line(x0, y, fw - kPad, y, Alpha(p.text, 0.12f));

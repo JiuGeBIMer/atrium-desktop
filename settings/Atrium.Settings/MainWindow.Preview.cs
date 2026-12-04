@@ -419,6 +419,7 @@ public sealed partial class MainWindow
         public long Stamp;
         public string Material = "";
         public string Cities = "";
+        public string LocationKey = "";
     }
 
     private readonly List<MapCard> _mapCards = [];
@@ -467,10 +468,15 @@ public sealed partial class MainWindow
             long stamp = WidgetFaces.Stamp(kind);
             string material = CurrentSettings.WidgetMaterial;
             string cityList = string.Join("|", cities);
-            if (added || moved.Contains(card) || card.Dark != dark || card.Stamp != stamp || card.Material != material || card.Cities != cityList)
+            string locationKey =
+                $"{CurrentSettings.WidgetLocationMode}|{CurrentSettings.WidgetLocationCountry}|{CurrentSettings.WidgetLocationRegion}|" +
+                $"{CurrentSettings.WidgetLocationCity}|{CurrentSettings.WidgetLocationCoords}|{CurrentSettings.WidgetLocationTimezone}";
+            if (added || moved.Contains(card) || card.Dark != dark || card.Stamp != stamp || card.Material != material ||
+                card.Cities != cityList || card.LocationKey != locationKey)
             {
-                card.Face.Child = WidgetFaces.Face(kind, size, dark, PhotoBrush(), material, cities);
+                card.Face.Child = WidgetFaces.Face(kind, size, dark, PhotoBrush(), material, cities, CurrentSettings);
                 card.Cities = cityList;
+                card.LocationKey = locationKey;
                 ContinuousCorners.Install(card.Face);
                 card.Dark = dark;
                 card.Stamp = stamp;

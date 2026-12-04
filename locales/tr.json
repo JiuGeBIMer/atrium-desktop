@@ -1156,6 +1156,18 @@
   "Independent on each display": "Her ekranda bağımsız",
   "Only on the desktop display": "Yalnızca masaüstü ekranında",
   "Place on outer display edges": "Ekranların dış kenarlarına yerleştir",
-  "With multiple displays, keep cards on the outer side of side-by-side screens instead of the shared edge.": "Birden fazla yan yana ekranda kartları ortak kenar yerine her ekranın dış kenarında tutar."
+  "With multiple displays, keep cards on the outer side of side-by-side screens instead of the shared edge.": "Birden fazla yan yana ekranda kartları ortak kenar yerine her ekranın dış kenarında tutar.",
+  "Location": "Konum",
+  "Clock and weather location": "Saat ve hava durumu konumu",
+  "Windows location": "Windows konumu",
+  "Manual": "Elle seç",
+  "Search or enter a city": "Şehir ara veya gir",
+  "Country or region": "Ülke veya bölge",
+  "Province or state": "İl veya eyalet",
+  "City": "Şehir",
+  "Use “{0}”": "“{0}” kullan",
+  "Custom city": "Özel şehir",
+  "No apps on the menu bar yet": "Menü çubuğunda henüz uygulama yok",
+  "Choose apps with Add app… to keep their tray icons on the menu bar.": "Tepsi simgelerini menü çubuğunda tutmak için Uygulama ekle… ile uygulama seçin."
  }
 }

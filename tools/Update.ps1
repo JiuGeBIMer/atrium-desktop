@@ -26,6 +26,8 @@ $confirmed = $false
 $restored = $false
 $installMutex = $null
 $installMutexAcquired = $false
+$cacheResultMutex = $null
+$cacheResultMutexAcquired = $false
 $started = New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
 # Never the install folder: what starts there would hold it, and the next update could not replace it.
 $workingDirectory = [Environment]::GetFolderPath('UserProfile')
@@ -324,6 +326,14 @@ try {
         !$package.StartsWith($cache + '\', [StringComparison]::OrdinalIgnoreCase)) { throw '更新目录无效。' }
     Assert-TemporaryPath $incoming
     Assert-TemporaryPath $backup
+    $cacheHash = Get-StringSha256Prefix ($cache.ToUpperInvariant())
+    $cacheResultMutex = New-Object System.Threading.Mutex($false, "Local\Atrium.Update.Result.$cacheHash")
+    try {
+        $cacheResultMutexAcquired = $cacheResultMutex.WaitOne(0)
+    } catch [System.Threading.AbandonedMutexException] {
+        $cacheResultMutexAcquired = $true
+    }
+    if (!$cacheResultMutexAcquired) { throw '当前安装目录正在执行另一项更新或卸载，请等待其完成后重试。' }
     $installHash = Get-StringSha256Prefix ($install.ToUpperInvariant())
     $installMutex = New-Object System.Threading.Mutex($false, "Local\Atrium.Update.Install.$installHash")
     try {
@@ -511,17 +521,20 @@ try {
             $failure += "；恢复副本保留在 $backup，已跳过自动重启。"
         }
     }
-    Write-Result $failure
+    if ($cacheResultMutexAcquired) { Write-Result $failure }
 } finally {
-    # Never delete an unconfirmed recovery point, even when rollback itself failed.
-    $cleanup = @($incoming)
-    $backupEmpty = !(Test-Path -LiteralPath $backup) -or
-        (@(Get-ChildItem -LiteralPath $backup -Recurse -File -Force -ErrorAction SilentlyContinue).Count -eq 0)
-    if ($confirmed -or $backupEmpty) { $cleanup += $backup }
-    foreach ($temporary in $cleanup) {
-        Assert-TemporaryPath $temporary
-        if (Test-Path -LiteralPath $temporary) {
-            try { Remove-Item -LiteralPath $temporary -Recurse -Force } catch { Write-Warning $_.Exception.Message }
+    # Never delete an unconfirmed recovery point, and never clean up directories unless this process holds the install mutex.
+    if ($installMutexAcquired) {
+        $cleanup = New-Object 'System.Collections.Generic.List[string]'
+        if ($incoming) { $cleanup.Add($incoming) }
+        $backupEmpty = !$backup -or !(Test-Path -LiteralPath $backup) -or
+            (@(Get-ChildItem -LiteralPath $backup -Recurse -File -Force -ErrorAction SilentlyContinue).Count -eq 0)
+        if ($backup -and ($confirmed -or $backupEmpty)) { $cleanup.Add($backup) }
+        foreach ($temporary in $cleanup) {
+            Assert-TemporaryPath $temporary
+            if (Test-Path -LiteralPath $temporary) {
+                try { Remove-Item -LiteralPath $temporary -Recurse -Force } catch { Write-Warning $_.Exception.Message }
+            }
         }
     }
     if ($installMutexAcquired -and !$confirmed -and (!$backupStarted -or $restored)) {
@@ -550,4 +563,6 @@ try {
     foreach ($process in $started) { $process.Dispose() }
     if ($installMutexAcquired) { try { $installMutex.ReleaseMutex() } catch { } }
     if ($installMutex) { $installMutex.Dispose() }
+    if ($cacheResultMutexAcquired) { try { $cacheResultMutex.ReleaseMutex() } catch { } }
+    if ($cacheResultMutex) { $cacheResultMutex.Dispose() }
 }

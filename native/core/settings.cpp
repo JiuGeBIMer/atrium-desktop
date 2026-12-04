@@ -427,6 +427,12 @@ void WriteSystemJson(const json::JsonObject& o, const Settings& s)
     flag(L"widgetsOnRight", s.widgetsOnRight);
     str(L"widgetBackdrop", s.widgetBackdrop);
     str(L"widgetMaterial", s.widgetMaterial);
+    str(L"widgetLocationMode", s.widgetLocationMode);
+    str(L"widgetLocationCountry", s.widgetLocationCountry);
+    str(L"widgetLocationRegion", s.widgetLocationRegion);
+    str(L"widgetLocationCity", s.widgetLocationCity);
+    str(L"widgetLocationCoords", s.widgetLocationCoords);
+    str(L"widgetLocationTimezone", s.widgetLocationTimezone);
     flag(L"stageManager", s.stageManager);
     str(L"stageDisplayMode", s.stageDisplayMode);
     flag(L"stageOnRight", s.stageOnRight);
@@ -478,6 +484,16 @@ void WritePinsJson(const json::JsonObject& o, const Settings& s)
     if (s.pins)
         WritePinArrayJson(o, L"pins", *s.pins);
     WritePinArrayJson(o, L"menuBarApps", s.menuBarApps);
+}
+
+void NormalizeWidgetSettings(Settings& s)
+{
+    if (s.widgetBackdrop != L"wallpaper")
+        s.widgetBackdrop = L"desktop";
+    if (s.widgetMaterial != L"dusk" && s.widgetMaterial != L"color")
+        s.widgetMaterial = L"glass";
+    if (s.widgetLocationMode != L"manual")
+        s.widgetLocationMode = L"auto";
 }
 
 } // namespace
@@ -535,10 +551,7 @@ void Settings::Clamp()
         taskbarApps = L"all";
     if (notifyPlacement != L"topLeft" && notifyPlacement != L"topRight" && notifyPlacement != L"bottomLeft" && notifyPlacement != L"bottomRight")
         notifyPlacement = L"dock";
-    if (widgetBackdrop != L"wallpaper")
-        widgetBackdrop = L"desktop";
-    if (widgetMaterial != L"dusk" && widgetMaterial != L"color")
-        widgetMaterial = L"glass";
+    NormalizeWidgetSettings(*this);
     if (genieSpeed != L"fastest" && genieSpeed != L"fast" && genieSpeed != L"slow")
         genieSpeed = L"normal";
     if (nowPlayingMotion != L"off" && nowPlayingMotion != L"subtle" && nowPlayingMotion != L"vivid")
@@ -593,44 +606,43 @@ bool Settings::FromJson(const std::wstring& text, const Settings& base, Settings
         if (o.HasKey(k) && o.GetNamedValue(k).ValueType() == json::JsonValueType::Boolean)
             v = o.GetNamedBoolean(k);
     };
-    if (o.HasKey(L"widgetBackdrop") && o.GetNamedValue(L"widgetBackdrop").ValueType() == json::JsonValueType::String)
-        s.widgetBackdrop = std::wstring(o.GetNamedString(L"widgetBackdrop"));
-    if (o.HasKey(L"widgetMaterial") && o.GetNamedValue(L"widgetMaterial").ValueType() == json::JsonValueType::String)
-        s.widgetMaterial = std::wstring(o.GetNamedString(L"widgetMaterial"));
-    if (o.HasKey(L"language") && o.GetNamedValue(L"language").ValueType() == json::JsonValueType::String)
-        s.language = std::wstring(o.GetNamedString(L"language"));
-    if (o.HasKey(L"textColor") && o.GetNamedValue(L"textColor").ValueType() == json::JsonValueType::String)
-        s.textColor = std::wstring(o.GetNamedString(L"textColor"));
+    auto str = [&](const wchar_t* key, std::wstring& value) {
+        if (o.HasKey(key) && o.GetNamedValue(key).ValueType() == json::JsonValueType::String)
+            value = std::wstring(o.GetNamedString(key));
+    };
+    str(L"widgetBackdrop", s.widgetBackdrop);
+    str(L"widgetMaterial", s.widgetMaterial);
+    str(L"widgetLocationMode", s.widgetLocationMode);
+    str(L"widgetLocationCountry", s.widgetLocationCountry);
+    str(L"widgetLocationRegion", s.widgetLocationRegion);
+    str(L"widgetLocationCity", s.widgetLocationCity);
+    str(L"widgetLocationCoords", s.widgetLocationCoords);
+    str(L"widgetLocationTimezone", s.widgetLocationTimezone);
+    str(L"language", s.language);
+    str(L"textColor", s.textColor);
     if (o.HasKey(L"autoHide") && o.GetNamedValue(L"autoHide").ValueType() == json::JsonValueType::String) {
         s.autoHide = std::wstring(o.GetNamedString(L"autoHide"));
         if (s.autoHide == L"dodge" && !o.HasKey(L"barDodge"))
             s.barDodge = true;
     }
-    if (o.HasKey(L"barEdge") && o.GetNamedValue(L"barEdge").ValueType() == json::JsonValueType::String)
-        s.barEdge = std::wstring(o.GetNamedString(L"barEdge"));
-    if (o.HasKey(L"statusStyle") && o.GetNamedValue(L"statusStyle").ValueType() == json::JsonValueType::String)
-        s.statusStyle = std::wstring(o.GetNamedString(L"statusStyle"));
+    str(L"barEdge", s.barEdge);
+    str(L"statusStyle", s.statusStyle);
     flag(L"menuBar", s.menuBar);
-    if (o.HasKey(L"menuBarStyle") && o.GetNamedValue(L"menuBarStyle").ValueType() == json::JsonValueType::String)
-        s.menuBarStyle = std::wstring(o.GetNamedString(L"menuBarStyle"));
+    str(L"menuBarStyle", s.menuBarStyle);
     ReadStringArrayJson(o, L"menuBarItems", s.menuBarItems);
     ReadStringArrayJson(o, L"controlModules", s.controlModules);
-    auto display = [&](const wchar_t* key, std::wstring& value) {
-        if (o.HasKey(key) && o.GetNamedValue(key).ValueType() == json::JsonValueType::String)
-            value = std::wstring(o.GetNamedString(key));
-    };
-    display(L"dockDisplayMode", s.dockDisplayMode);
+    str(L"dockDisplayMode", s.dockDisplayMode);
     num(L"dockDisplayDelay", s.dockDisplayDelay);
-    display(L"dockDisplay", s.dockDisplay);
-    display(L"desktopDisplay", s.desktopDisplay);
-    display(L"stageDisplayMode", s.stageDisplayMode);
-    display(L"taskbarApps", s.taskbarApps);
+    str(L"dockDisplay", s.dockDisplay);
+    str(L"desktopDisplay", s.desktopDisplay);
+    str(L"stageDisplayMode", s.stageDisplayMode);
+    str(L"taskbarApps", s.taskbarApps);
     flag(L"taskbarRightPrimaryOnly", s.taskbarRightPrimaryOnly);
     flag(L"windowsContextMenu", s.windowsContextMenu);
     flag(L"clickWindowPicker", s.clickWindowPicker);
     flag(L"taskbarAppVolume", s.taskbarAppVolume);
-    display(L"notifyPlacement", s.notifyPlacement);
-    display(L"startupMode", s.startupMode);
+    str(L"notifyPlacement", s.notifyPlacement);
+    str(L"startupMode", s.startupMode);
     ReadPinsJson(o, s);
     s.Clamp();
     out = s;

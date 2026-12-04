@@ -476,6 +476,13 @@ public:
 
     bool Empty() const { return entries_.empty(); }
     size_t Count() const { return entries_.size(); }
+    double FlightStartMs(uint64_t id) const
+    {
+        for (const FlightEntry& e : entries_)
+            if (e.id == id)
+                return e.flightStartMs;
+        return 0.0;
+    }
 
 private:
     struct FlightEntry {

@@ -220,8 +220,7 @@ Bar::Bar(HINSTANCE instance, bool debugCapturable, std::wstring display)
 Bar::~Bar()
 {
     DetachInput();
-    SetEvent(quit_);
-    if (render_.joinable())
+    if (!StopRendering(1500) && render_.joinable())
         render_.join();
     if (dropTarget_)
         RevokeDragDrop(input_);
@@ -294,10 +293,14 @@ LRESULT CALLBACK Bar::VisualProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     if (m == WM_BAR_CAPTURE && self) {
         // From the render thread: whether Atrium's windows may show in screenshots.
-        bool visible = w != 0;
-        g_capturePolicies[self].visible = visible;
-        ApplyCapturePolicies();
-        SetEvent(self->captureAck_);
+        // Ignore stale timed-out requests so a late ack cannot satisfy a newer request.
+        if (l == self->captureReqSeq_.load(std::memory_order_acquire)) {
+            bool visible = w != 0;
+            g_capturePolicies[self].visible = visible;
+            ApplyCapturePolicies();
+            self->captureAckSeq_.store(l, std::memory_order_release);
+            SetEvent(self->captureAck_);
+        }
         return 0;
     }
     if (m == WM_CLOSE && self) {
@@ -662,8 +665,13 @@ void CALLBACK Bar::WinEvent(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG idO
         }
         return;
     }
-    if (bar->settings_.taskbarApps != L"all")
-        bar->Relayout();
+    if (bar->settings_.taskbarApps != L"all") {
+        if (!bar->layoutPending_) {
+            bar->layoutPending_ = true;
+            PostMessageW(bar->input_, WM_BAR_LAYOUT, 0, 0);
+        }
+        return;
+    }
     bar->GuardStacking(event == EVENT_SYSTEM_FOREGROUND ? L"foreground" : L"move");
 }
 
@@ -878,17 +886,34 @@ bool Bar::ShowOwnWindowsToCapture(bool visible)
         return false;
     if (debugCapturable_)
         visible = true;
-    if (visible == captureVisible_)
+    if (visible == captureVisible_ && !captureDesynced_)
         return true;
     // The windows belong to the UI thread; it answers once they are changed.
+    const LPARAM seq = captureReqSeq_.fetch_add(1, std::memory_order_acq_rel) + 1;
     ResetEvent(captureAck_);
-    PostMessageW(visual_, WM_BAR_CAPTURE, visible ? 1 : 0, 0);
-    if (!WaitCaptureAckOrQuit(quit_, captureAck_, 1000)) {
+    PostMessageW(visual_, WM_BAR_CAPTURE, visible ? 1 : 0, seq);
+    const ULONGLONG deadline = GetTickCount64() + 1000;
+    bool acked = false;
+    for (;;) {
+        if (captureAckSeq_.load(std::memory_order_acquire) == seq) {
+            acked = true;
+            break;
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline)
+            break;
+        if (!WaitCaptureAckOrQuit(quit_, captureAck_, static_cast<DWORD>(deadline - now)))
+            break;
+    }
+    if (!acked) {
+        captureDesynced_ = true;
         if (WaitForSingleObject(quit_, 0) != WAIT_TIMEOUT)
             return false;
         Log(L"render: the UI thread did not confirm the capture exclusion in time");
+        return false;
     }
     captureVisible_ = visible;
+    captureDesynced_ = false;
     Log(L"render: Atrium %s screenshots", visible ? L"shows in" : L"is kept out of");
     return true;
 }

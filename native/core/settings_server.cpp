@@ -303,6 +303,8 @@ std::optional<std::string> SettingsServer::HandlePick(const std::wstring& op, co
         {
             std::lock_guard g(pickLock_);
             id = ++pickSeq_;
+            while (picks_.size() >= 16)
+                picks_.erase(picks_.begin());
             picks_[id] = std::nullopt;
         }
         PostMessageW(host_, WM_ATRIUM_PICK_APPS, WPARAM(id), LPARAM(purpose));

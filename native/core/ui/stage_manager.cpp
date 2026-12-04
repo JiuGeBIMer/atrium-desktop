@@ -140,6 +140,7 @@ void StageManager::SetEnabled(bool on)
         // The windows coming back must not cover the one in front.
         if (n && front) {
             raise_ = front;
+            raiseActivate_ = false;
             SetTimer(surface_.Hwnd(), kRaiseTimer, kRaiseMs, nullptr);
         }
         Log(L"stage: off, %zu window(s) back", n);
@@ -457,12 +458,15 @@ void StageManager::LoadState(const StageDisplaySavedState& state)
     for (const Set& raw : state.sets) {
         Set set;
         for (const std::wstring& key : raw) {
-            for (const auto& [h, p] : parked_)
-                if ((p.key == key || (key.find(L'|') == std::wstring::npos && AppKeyOf(p.key) == key)) && !HasKey(set, p.key))
+            for (const auto& [h, p] : parked_) {
+                const bool matchesKey = p.key == key || (key.find(L'|') == std::wstring::npos && AppKeyOf(p.key) == key);
+                const bool seen = HasKey(set, p.key) || std::ranges::any_of(recent_, [&](const Set& prev) { return HasKey(prev, p.key); });
+                if (matchesKey && !seen)
                     set.push_back(p.key);
+            }
         }
-        for (const std::wstring& k : set) // each on a card of its own (an earlier version kept the stage's windows together)
-            recent_.push_back(Set{k});
+        if (!set.empty()) // grouped windows stay together on one card across restarts
+            recent_.push_back(std::move(set));
     }
     for (const auto& [h, p] : parked_)
         if (std::ranges::none_of(recent_, [&](const Set& set) { return HasKey(set, p.key); }))
@@ -504,9 +508,14 @@ bool StageManager::OnTimerMessage(WPARAM w)
     }
     if (w == kRaiseTimer) {
         KillTimer(surface_.Hwnd(), kRaiseTimer);
-        if (raise_ && IsWindow(raise_) && IsWindowVisible(raise_) && !IsIconic(raise_))
-            SetWindowPos(raise_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        if (raise_ && IsWindow(raise_) && IsWindowVisible(raise_) && !IsIconic(raise_)) {
+            if (raiseActivate_)
+                TaskModel::ActivateWindowDirect(raise_);
+            else
+                SetWindowPos(raise_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
         raise_ = nullptr;
+        raiseActivate_ = false;
         return true;
     }
     return false;
@@ -674,6 +683,7 @@ void StageManager::FinishDrag(HWND window)
     Stage(nextStage, false, window, true, &from);
     if (!flights_.empty()) {
         raise_ = window;
+        raiseActivate_ = true;
         SetTimer(surface_.Hwnd(), kRaiseTimer, UINT(kFlightMs) + 80, nullptr);
     }
     AdoptMinimized();

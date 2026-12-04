@@ -416,7 +416,10 @@ private:
     HANDLE quit_ = nullptr;
     HANDLE frame_ = nullptr; // a capture frame arrived
     HANDLE captureAck_ = nullptr; // the UI thread changed the windows' capture exclusion
+    std::atomic<LPARAM> captureReqSeq_{0}; // sequence of the latest WM_BAR_CAPTURE request
+    std::atomic<LPARAM> captureAckSeq_{0}; // sequence most recently applied on the UI thread
     std::atomic<bool> captureVisible_{false}; // Atrium's windows show in screenshots (render thread)
+    bool captureDesynced_ = false;            // UI timed out confirming capture exclusion (render thread)
     CapturePolicy capturePolicy_;
     std::thread render_;
 };

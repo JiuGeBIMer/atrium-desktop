@@ -616,6 +616,66 @@ TEST(MessengersTest, WeChatDbHelpers)
     EXPECT_TRUE(decrypted[kWeChatDbPageSize + 42] == 0x77 && decrypted[18] == 1 && decrypted[19] == 1 && decrypted[31] == 2)
         << "WAL merge applies valid salt frame, skips stale salt, grows pages, and normalizes header 1,1";
 
+    // SQLite WAL commit-boundary enforcement on real WAL magic: uncommitted trailing frames are discarded.
+    std::vector<uint8_t> txDb = plainPage1;
+    std::vector<uint8_t> plainPage2Tx(kWeChatDbPageSize, 0);
+    plainPage2Tx[0] = 13;
+    plainPage2Tx[50] = 0x33;
+    const std::vector<uint8_t> encTx2 = makeEncryptedPage(2, plainPage2Tx, 0x25, false);
+    std::vector<uint8_t> plainPage3Uncommitted(kWeChatDbPageSize, 0);
+    plainPage3Uncommitted[0] = 13;
+    plainPage3Uncommitted[60] = 0x88;
+    const std::vector<uint8_t> encTx3 = makeEncryptedPage(3, plainPage3Uncommitted, 0x26, false);
+    std::vector<uint8_t> realWal(kWeChatWalHeaderSize + 2 * (kWeChatWalFrameHeaderSize + kWeChatDbPageSize), 0);
+    realWal[0] = 0x37, realWal[1] = 0x7F, realWal[2] = 0x06, realWal[3] = 0x82;
+    for (size_t i = 0; i < 8; ++i)
+        realWal[16 + i] = static_cast<uint8_t>(0x40 + i);
+    realWal[kWeChatWalHeaderSize + 3] = 2;
+    realWal[kWeChatWalHeaderSize + 7] = 2; // commit frame: nTruncate == 2
+    std::memcpy(realWal.data() + kWeChatWalHeaderSize + 8, realWal.data() + 16, 8);
+    std::memcpy(realWal.data() + kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize, encTx2.data(), kWeChatDbPageSize);
+    const size_t t1 = kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize + kWeChatDbPageSize;
+    realWal[t1 + 3] = 3; // nTruncate == 0 (uncommitted)
+    std::memcpy(realWal.data() + t1 + 8, realWal.data() + 16, 8);
+    std::memcpy(realWal.data() + t1 + kWeChatWalFrameHeaderSize, encTx3.data(), kWeChatDbPageSize);
+    ASSERT_TRUE(MergeEncryptedWalInMemory(txDb, realWal, key.data(), false) && txDb.size() == 2 * kWeChatDbPageSize)
+        << "real-magic WAL commits transaction frame and discards uncommitted tail frame";
+    EXPECT_TRUE(txDb[kWeChatDbPageSize + 50] == 0x33 && txDb[31] == 2) << "committed page and nTruncate page count applied";
+
+    // WAL commit boundary with plainHeader48: skipped non-btree commit frame still commits earlier pending frames,
+    // and valid 4096-byte page-1 header (0x10 0x00) is accepted.
+    std::vector<uint8_t> plain48Db = plainPage1;
+    plain48Db[16] = 0x10, plain48Db[17] = 0x00;
+    std::vector<uint8_t> skippedCommitPage(kWeChatDbPageSize, 0);
+    skippedCommitPage[0] = 0xAA; // non-btree page filtered out by pageValid
+    const std::vector<uint8_t> encSkippedCommit = makeEncryptedPage(3, skippedCommitPage, 0x27, true);
+    std::vector<uint8_t> p48Page1 = plainPage1;
+    p48Page1[16] = 0x10, p48Page1[17] = 0x00, p48Page1[100] = 0x6B;
+    const std::vector<uint8_t> encP48Page1 = makeEncryptedPage(1, p48Page1, 0x28, true);
+    std::vector<uint8_t> p48Wal(kWeChatWalHeaderSize + 3 * (kWeChatWalFrameHeaderSize + kWeChatDbPageSize), 0);
+    p48Wal[0] = 0x37, p48Wal[1] = 0x7F, p48Wal[2] = 0x06, p48Wal[3] = 0x82;
+    for (size_t i = 0; i < 8; ++i)
+        p48Wal[16 + i] = static_cast<uint8_t>(0x50 + i);
+    // Frame 0: page 2 data (uncommitted yet, nTruncate=0)
+    p48Wal[kWeChatWalHeaderSize + 3] = 2;
+    std::memcpy(p48Wal.data() + kWeChatWalHeaderSize + 8, p48Wal.data() + 16, 8);
+    std::memcpy(p48Wal.data() + kWeChatWalHeaderSize + kWeChatWalFrameHeaderSize, makeEncryptedPage(2, plainPage2Tx, 0x29, true).data(), kWeChatDbPageSize);
+    // Frame 1: skipped non-btree page carrying nTruncate == 2 commit marker
+    const size_t pf1 = kWeChatWalHeaderSize + (kWeChatWalFrameHeaderSize + kWeChatDbPageSize);
+    p48Wal[pf1 + 3] = 3;
+    p48Wal[pf1 + 7] = 2;
+    std::memcpy(p48Wal.data() + pf1 + 8, p48Wal.data() + 16, 8);
+    std::memcpy(p48Wal.data() + pf1 + kWeChatWalFrameHeaderSize, encSkippedCommit.data(), kWeChatDbPageSize);
+    // Frame 2: plainHeader48 page 1 with 0x10 0x00 page size and nTruncate == 2 commit marker
+    const size_t pf2 = kWeChatWalHeaderSize + 2 * (kWeChatWalFrameHeaderSize + kWeChatDbPageSize);
+    p48Wal[pf2 + 3] = 1;
+    p48Wal[pf2 + 7] = 2;
+    std::memcpy(p48Wal.data() + pf2 + 8, p48Wal.data() + 16, 8);
+    std::memcpy(p48Wal.data() + pf2 + kWeChatWalFrameHeaderSize, encP48Page1.data(), kWeChatDbPageSize);
+    ASSERT_TRUE(MergeEncryptedWalInMemory(plain48Db, p48Wal, key.data(), true) && plain48Db.size() == 2 * kWeChatDbPageSize)
+        << "plainHeader48 WAL commits prior pending page across skipped commit frame and accepts 4096-byte page 1";
+    EXPECT_TRUE(plain48Db[kWeChatDbPageSize + 50] == 0x33 && plain48Db[100] == 0x6B) << "plainHeader48 page 2 and page 1 updates applied";
+
     WeChatContactPolicy friendPolicy{L"Alice Remark", false, false};
     WeChatRow rFriend = BuildWeChatDbRow({L"wxid_abc", 2, L"hello\nworld", 100, L"", 1}, &friendPolicy);
     EXPECT_TRUE(rFriend.chat == L"Alice Remark" && rFriend.summary == L"hello world" && rFriend.unread == 2 && !rFriend.muted && !rFriend.official &&
@@ -635,6 +695,115 @@ TEST(MessengersTest, WeChatDbHelpers)
 
     WeChatRow rSys = BuildWeChatDbRow({L"brandsessionholder", 4, L"", 100, L"", 1}, nullptr);
     EXPECT_TRUE(rSys.official) << "brandsessionholder marked official";
+}
+
+TEST(MessengersTest, WeChatForegroundClearsBadgeUnread)
+{
+    using Row = std::pair<std::wstring, WeChatRow>;
+    const std::vector<Row> initialRows{
+        {L"a", {L"Alice", L"hi", 3, false, false, false}},   {L"b", {L"Bob", L"ping", 2, false, false, false}},
+        {L"m", {L"Muted", L"noise", 4, true, false, false}}, {L"c0", {L"Collapsed", L"fold", 5, false, true, false}},
+        {L"o", {L"公众号", L"news", 6, false, false, true}},
+    };
+    std::map<std::wstring, int> acked;
+    EXPECT_EQ(ComputeWeChatBadgeUnread(initialRows, true, false, acked), 5) << "unacknowledged badge counts non-suppressed unread chats";
+
+    // Opening the foreground main window immediately acknowledges cached states and clears to 0.
+    std::map<std::wstring, WeChatChatState> cachedStates{{L"a", {3, L"hi"}}, {L"b", {2, L"ping"}}};
+    AcknowledgeWeChatUnread(cachedStates, acked);
+    EXPECT_EQ(acked.at(L"a"), 3) << "AcknowledgeWeChatUnread records cached unread counts";
+    EXPECT_EQ(acked.at(L"b"), 2) << "AcknowledgeWeChatUnread records cached unread counts";
+
+    // Polling while main window is foreground keeps all visible unread chats acknowledged and returns 0.
+    EXPECT_EQ(ComputeWeChatBadgeUnread(initialRows, true, true, acked), 0) << "foreground main window clears badge to zero";
+
+    // Switching away without reading A or B keeps the badge at 0.
+    EXPECT_EQ(ComputeWeChatBadgeUnread(initialRows, true, false, acked), 0) << "leaving foreground without reading keeps badge at zero";
+
+    // New messages arrive on A (+1) and C (+2) while B stays at 2: badge shows only newly arrived 3.
+    const std::vector<Row> nextRows{
+        {L"a", {L"Alice", L"new", 4, false, false, false}},
+        {L"b", {L"Bob", L"ping", 2, false, false, false}},
+        {L"c", {L"Carol", L"hey", 2, false, false, false}},
+        {L"m", {L"Muted", L"noise", 5, true, false, false}},
+    };
+    EXPECT_EQ(ComputeWeChatBadgeUnread(nextRows, true, false, acked), 3) << "only new messages arriving after leaving foreground increment badge";
+
+    // Reading chats elsewhere (B -> 0, A -> 1) lowers/clears their floor so later unreads count again.
+    const std::vector<Row> readElsewhere{
+        {L"a", {L"Alice", L"partial", 1, false, false, false}},
+        {L"b", {L"Bob", L"read", 0, false, false, false}},
+        {L"c", {L"Carol", L"hey", 2, false, false, false}},
+    };
+    EXPECT_EQ(ComputeWeChatBadgeUnread(readElsewhere, true, false, acked), 2) << "partially/fully read chats drop their acknowledged floor";
+    const std::vector<Row> afterFloorDrop{
+        {L"a", {L"Alice", L"again", 2, false, false, false}},
+        {L"b", {L"Bob", L"one", 1, false, false, false}},
+        {L"c", {L"Carol", L"hey", 2, false, false, false}},
+    };
+    EXPECT_EQ(ComputeWeChatBadgeUnread(afterFloorDrop, true, false, acked), 4) << "later messages after floor drop count toward badge";
+
+    // Opening the foreground main window a second time clears the new badge back to 0.
+    EXPECT_EQ(ComputeWeChatBadgeUnread(afterFloorDrop, true, true, acked), 0) << "opening main window again clears accumulated badge";
+    EXPECT_EQ(ComputeWeChatBadgeUnread(afterFloorDrop, true, false, acked), 0) << "second foreground acknowledgment persists after switching away";
+}
+
+TEST(MessengersTest, AllMessengersForegroundClearsBadges)
+{
+    MessengerBadgeTracker tracker;
+    const Messenger all[] = {Messenger::WeChat, Messenger::QQ, Messenger::Feishu, Messenger::WeCom, Messenger::DingTalk};
+    for (Messenger m : all)
+        EXPECT_EQ(tracker.Count(m), 0) << "initial badge count is 0";
+
+    // Messages arrive for all 5 messengers (both pid-attributed and toast pid==0).
+    tracker.OnMessage(Messenger::WeChat, 100);
+    tracker.OnMessage(Messenger::QQ, 0);
+    tracker.OnMessage(Messenger::QQ, 200);
+    tracker.OnMessage(Messenger::Feishu, 300);
+    tracker.OnMessage(Messenger::WeCom, 400);
+    tracker.OnMessage(Messenger::DingTalk, 500);
+    EXPECT_EQ(tracker.Count(Messenger::QQ), 2) << "QQ combines pid and toast badge counts";
+    EXPECT_EQ(tracker.Count(Messenger::Feishu), 1) << "Feishu tracks unread count";
+
+    // Opening QQ's main window clears QQ (both its pid and toast entries) while leaving others intact.
+    EXPECT_TRUE(tracker.ClearOnForeground(Messenger::QQ, 200)) << "foreground QQ main window clears badge";
+    EXPECT_EQ(tracker.Count(Messenger::QQ), 0) << "QQ badge is 0 after opening main window once";
+    EXPECT_FALSE(tracker.ClearOnForeground(Messenger::QQ, 200)) << "repeat foreground clear reports no change";
+    EXPECT_EQ(tracker.Count(Messenger::WeChat), 1) << "other messengers keep their badges";
+    EXPECT_EQ(tracker.Count(Messenger::Feishu), 1) << "other messengers keep their badges";
+    EXPECT_EQ(tracker.Count(Messenger::WeCom), 1) << "other messengers keep their badges";
+    EXPECT_EQ(tracker.Count(Messenger::DingTalk), 1) << "other messengers keep their badges";
+
+    // A second QQ instance (different PID) is unaffected when pid 200 comes to the foreground.
+    tracker.OnMessage(Messenger::QQ, 201);
+    EXPECT_TRUE(tracker.ClearOnForeground(Messenger::QQ, 200) == false && tracker.Count(Messenger::QQ) == 1) << "separate instance keeps its own badge";
+
+    // Opening each remaining messenger clears it; new arrivals afterwards increment again from 0.
+    for (Messenger m : {Messenger::WeChat, Messenger::Feishu, Messenger::WeCom, Messenger::DingTalk}) {
+        EXPECT_TRUE(tracker.ClearOnForeground(m, 0)) << "foreground main window clears messenger badge";
+        EXPECT_EQ(tracker.Count(m), 0) << "cleared messenger badge is 0";
+        tracker.OnMessage(m, 999);
+        EXPECT_EQ(tracker.Count(m), 1) << "new arrival after leaving foreground increments again";
+    }
+    // Multi-process helper-PID badge fallback: pid 0 / helper PID vs specific instance count query.
+    tracker.OnMessage(Messenger::Feishu, 0);
+    tracker.OnMessage(Messenger::Feishu, 301);
+    EXPECT_EQ(tracker.Count(Messenger::Feishu, 301), 2) << "per-pid query includes pid 0 toast notifications";
+    EXPECT_EQ(tracker.Count(Messenger::Feishu, 302), 1) << "unrelated pid query still includes pid 0 toast notifications";
+    EXPECT_TRUE(tracker.ClearOnForeground(Messenger::Feishu, 0)) << "clearing with pid 0 removes helper-pid and toast counts together";
+    EXPECT_EQ(tracker.Count(Messenger::Feishu), 0) << "Feishu badge is 0 after clearing pid 0";
+
+    // ExactCount and Pids avoid double-counting pid 0 across multi-instance PID queries.
+    MessengerBadgeTracker isolatedTracker;
+    isolatedTracker.OnMessage(Messenger::WeChat, 0);
+    isolatedTracker.OnMessage(Messenger::WeChat, 100);
+    isolatedTracker.OnMessage(Messenger::WeChat, 200);
+    isolatedTracker.OnMessage(Messenger::WeChat, 200);
+    EXPECT_EQ(isolatedTracker.ExactCount(Messenger::WeChat, 0), 1);
+    EXPECT_EQ(isolatedTracker.ExactCount(Messenger::WeChat, 100), 1);
+    EXPECT_EQ(isolatedTracker.ExactCount(Messenger::WeChat, 200), 2);
+    const std::vector<DWORD> pids = isolatedTracker.Pids(Messenger::WeChat);
+    EXPECT_EQ(pids, (std::vector<DWORD>{100, 200}));
 }
 
 } // namespace

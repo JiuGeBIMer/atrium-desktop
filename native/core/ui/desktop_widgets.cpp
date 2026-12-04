@@ -3,6 +3,7 @@
 #include "ui/widget_stacking.h"
 
 #include "clock.h"
+#include "localization.h"
 #include "log.h"
 #include "motion.h"
 #include "../posted.h"
@@ -71,6 +72,56 @@ void DesktopWidgets::SetMaterial(WidgetMaterial material)
         }
 }
 
+void DesktopWidgets::SetLocation(const WidgetLocationConfig& location)
+{
+    WeatherLocationOverride ov;
+    ov.manual = location.manual;
+    ov.country = location.country;
+    ov.region = location.region;
+    ov.city = location.city;
+    double lat = 0, lon = 0;
+    if (ParseWeatherCoords(location.coords, lat, lon)) {
+        ov.lat = lat;
+        ov.lon = lon;
+    }
+    if (location == location_ && WeatherCacheMatches(world_.weather, ov, LanguageIsEnglish()))
+        return;
+    location_ = location;
+    if (weather_) {
+        weather_->SetLocation(ov);
+        world_.weather = weather_->Latest();
+    }
+    world_.city = ResolveWidgetCity();
+    InvalidateKind(WidgetKind::Clock);
+    InvalidateKind(WidgetKind::Digital);
+    InvalidateKind(WidgetKind::Weather);
+}
+
+SYSTEMTIME DesktopWidgets::ResolveWidgetClockTime() const
+{
+    SYSTEMTIME out{};
+    if (location_.manual) {
+        if (ResolveWidgetTimeZone(location_.timezone, out))
+            return out;
+        if (world_.weather.hasUtcOffset) {
+            SYSTEMTIME utc{};
+            GetSystemTime(&utc);
+            return ApplyUtcOffsetSeconds(utc, world_.weather.utcOffsetSeconds);
+        }
+    }
+    GetLocalTime(&out);
+    return out;
+}
+
+std::wstring DesktopWidgets::ResolveWidgetCity() const
+{
+    if (location_.manual && !location_.city.empty())
+        return location_.city;
+    if (!world_.weather.city.empty())
+        return world_.weather.city;
+    return LocalCity();
+}
+
 void DesktopWidgets::ReloadLanguage()
 {
     if (weather_)
@@ -120,7 +171,7 @@ void DesktopWidgets::SetEnabled(bool on)
         // A window that appears without taking the foreground, or uncloaks
         // after it did (WinUI), must also send raised widgets back down.
         showHook_ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, nullptr, OnWinEvent, 0, 0, flags);
-        uncloakHook_ = SetWinEventHook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr, OnWinEvent, 0, 0, flags);
+        uncloakHook_ = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr, OnWinEvent, 0, 0, flags);
         Restack();
         Log(L"widgets: on (%zu)", widgets_.size());
     } else {
@@ -360,6 +411,14 @@ void CALLBACK DesktopWidgets::OnWinEvent(HWINEVENTHOOK, DWORD event, HWND h, LON
 {
     if (!g_widgets || obj != OBJID_WINDOW || child != CHILDID_SELF || !h || GetAncestor(h, GA_ROOT) != h)
         return;
+    const LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    const bool isOurs = g_widgets->IsOurs(h);
+    const bool topmost = (ex & WS_EX_TOPMOST) != 0;
+    const bool toolwindow = (ex & WS_EX_TOOLWINDOW) != 0;
+    const bool owned = GetWindow(h, GW_OWNER) != nullptr && !(ex & WS_EX_APPWINDOW);
+    const bool clickThrough = (ex & (WS_EX_TRANSPARENT | WS_EX_LAYERED)) == (WS_EX_TRANSPARENT | WS_EX_LAYERED);
+    if (!ShouldWidgetWinEventTriggerRestack(event, isOurs, topmost, toolwindow, owned, clickThrough, g_widgets->wasShowDesktop_))
+        return;
     if (!g_widgets->restackPosted_) {
         g_widgets->restackPosted_ = true; // a burst of events, one restack right after it
         PostMessageW(g_widgets->host_, WM_WIDGET_RESTACK, 0, 0);
@@ -433,7 +492,7 @@ void DesktopWidgets::Restack()
     ApplyWidgetZOrder(hwnds, plan, topmostFloor_, swpErr, &restoredVisibility);
     if (transition || plan.showDesktop || swpErr != 0 || restoredVisibility)
         LogRestackAnomaly(plan, fg, swpErr, transition, restoredVisibility);
-    if (!plan.desktopRaised)
+    if (!plan.desktopRaised && !plan.sentinelAtBottom)
         PinSentinelBottom();
     zMoving_ = false;
 }
@@ -538,7 +597,10 @@ LRESULT CALLBACK DesktopWidgets::HostProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_WIDGET_PHOTO: self->OnPhotoReady(l); return 0;
     case WM_WIDGET_WEATHER:
         self->world_.weather = self->weather_->Latest();
+        self->world_.city = self->ResolveWidgetCity();
         self->InvalidateKind(WidgetKind::Weather);
+        self->InvalidateKind(WidgetKind::Clock);
+        self->InvalidateKind(WidgetKind::Digital);
         return 0;
     case WM_WIDGET_BLUETOOTH:
         self->world_.bluetooth = self->bluetooth_->Latest();
@@ -546,7 +608,7 @@ LRESULT CALLBACK DesktopWidgets::HostProc(HWND h, UINT m, WPARAM w, LPARAM l)
         self->InvalidateKind(WidgetKind::Bluetooth);
         return 0;
     case WM_TIMECHANGE:
-        self->world_.city = LocalCity();
+        self->world_.city = self->ResolveWidgetCity();
         self->lastMinute_ = -1;
         self->Tick();
         return 0;
@@ -557,8 +619,7 @@ LRESULT CALLBACK DesktopWidgets::HostProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 void DesktopWidgets::Tick()
 {
-    SYSTEMTIME t;
-    GetLocalTime(&t);
+    SYSTEMTIME t = ResolveWidgetClockTime();
     bool minute = t.wMinute != lastMinute_;
     lastMinute_ = t.wMinute;
     if ((minute || t.wSecond % 30 == 0) && onStatusRequest)
@@ -567,8 +628,12 @@ void DesktopWidgets::Tick()
     if (sample)
         SampleSystem();
     ULONGLONG now = GetTickCount64();
-    // The forecast is fetched while a weather widget is on the desktop.
-    weather_->SetActive(std::ranges::any_of(widgets_, [](const auto& w) { return w->kind == WidgetKind::Weather; }));
+    // The forecast is fetched while a weather widget shows (or a clock needs UTC offset for a custom city).
+    const bool needWeather = std::ranges::any_of(widgets_, [&](const auto& w) {
+        return w->kind == WidgetKind::Weather ||
+               (location_.manual && location_.timezone.empty() && (w->kind == WidgetKind::Clock || w->kind == WidgetKind::Digital));
+    });
+    weather_->SetActive(needWeather);
     // The Bluetooth batteries are read while a Bluetooth widget is.
     bluetooth_->SetActive(std::ranges::any_of(widgets_, [](const auto& w) { return w->kind == WidgetKind::Bluetooth; }));
     // The link's rates and the minute of them behind them, once a second while a network widget is up.
@@ -654,7 +719,11 @@ void DesktopWidgets::Paint(Widget& w, Canvas& c)
     c.Clip(bounds);
     if (c.panel && material_ != WidgetMaterial::Color)
         c.Fill(bounds, 0, c.theme.panel);
-    GetLocalTime(&world_.now);
+    if (w.kind == WidgetKind::Clock || w.kind == WidgetKind::Digital)
+        world_.now = ResolveWidgetClockTime();
+    else
+        GetLocalTime(&world_.now);
+    world_.city = ResolveWidgetCity();
     if (w.kind == WidgetKind::Reminders)
         w.content.scroll = std::clamp(w.content.scroll, 0.f, ReminderScrollMax(w.content, w.size));
     PaintWidget(c, w.kind, w.size, material_, w.content, world_, w.hits);

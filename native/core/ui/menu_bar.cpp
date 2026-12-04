@@ -180,6 +180,7 @@ void MenuBar::UpdateSources()
     const bool weather = on_ && Shows(L"weather");
     if (weather && !weatherSource_) {
         weatherSource_ = std::make_unique<WeatherSource>(surface_.Hwnd(), WeatherNotice());
+        weatherSource_->SetLocation(weatherLocation_);
         weather_ = weatherSource_->Latest(); // the last one kept, until the first fetch
         weatherSource_->SetActive(true);
     } else if (!weather && weatherSource_) {
@@ -259,6 +260,32 @@ void MenuBar::SetIme(const std::wstring& glyph)
         Layout();
         surface_.Invalidate();
     }
+}
+
+void MenuBar::SetWeatherLocation(const WeatherLocationOverride& location)
+{
+    if (location == weatherLocation_)
+        return;
+    weatherLocation_ = location;
+    if (weatherSource_) {
+        weatherSource_->SetLocation(weatherLocation_);
+        weather_ = weatherSource_->Latest();
+        if (on_) {
+            Layout();
+            surface_.Invalidate();
+        }
+    }
+}
+
+void MenuBar::ReloadLanguage()
+{
+    if (weatherSource_)
+        weatherSource_->Refresh();
+    if (!on_)
+        return;
+    clock_ = Clock();
+    Layout();
+    surface_.Invalidate();
 }
 
 RECT MenuBar::EntryRect(const std::wstring& key) const

@@ -706,8 +706,11 @@ void GenieMinimize::LaunchHardwareFlight(HWND window, const CachedPictureHit& hi
         isRestore ? stateMachine_.BeginRestore(window, nowMs, std::move(cb)) : stateMachine_.BeginMinimize(window, nowMs, std::move(cb), waitForCover);
     // The window's flight under way goes on (turned back, or already pouring out): no second one (#300).
     if (const auto it = std::ranges::find_if(hwFlights_, [id](const HardwareFlight& hf) { return hf.id == id; }); it != hwFlights_.end()) {
-        if (turns)
-            it->isRestore = it->turned = true, it->phaseStartMs = nowMs;
+        if (turns) {
+            it->isRestore = it->turned = true;
+            const double startMs = stateMachine_.FlightStartMs(id);
+            it->phaseStartMs = startMs > 0.0 ? startMs : nowMs;
+        }
         PublishHardwareFlights();
         return;
     }

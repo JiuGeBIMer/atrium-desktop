@@ -33,6 +33,6 @@ public sealed partial class DockPinsPage : UserControl
 
     private void OnLocalizeTemplate(object sender, RoutedEventArgs e)
     {
-        if (sender is DependencyObject root) Loc.Localize(root);
+        if (sender is DependencyObject root) Loc.LocalizeTemplateControls(root);
     }
 }

@@ -153,6 +153,19 @@ Require(!new BarSettings().ShowDesktop && BarSettings.FromJson(JsonNode.Parse(""
     "The Show Desktop slot is off by default and turning it on is saved.");
 Require(new BarSettings().TrayHost && BarSettings.FromJson([], new()).TrayHost, "Atrium hosts the tray icons unless turned off.");
 {
+    const string ManualLocJson = """
+        {"widgetLocationMode":"manual","widgetLocationCountry":"Japan","widgetLocationRegion":"Tokyo","widgetLocationCity":"Tokyo",
+        "widgetLocationCoords":"35.6762,139.6503","widgetLocationTimezone":"Tokyo Standard Time"}
+        """;
+    var locManual = BarSettings.FromJson(JsonNode.Parse(ManualLocJson)!.AsObject(), new());
+    Require(new BarSettings().WidgetLocationMode == "auto" && locManual.WidgetLocationMode == "manual" &&
+            locManual.WidgetLocationCity == "Tokyo" && locManual.WidgetLocationCoords == "35.6762,139.6503" &&
+            locManual.WidgetLocationTimezone == "Tokyo Standard Time" &&
+            BarSettings.FromJson(locManual.ToJson(), new()).SameAs(locManual) && !new BarSettings().SameAs(locManual) &&
+            BarSettings.FromJson(JsonNode.Parse("""{"widgetLocationMode":"__bad__"}""")!.AsObject(), locManual).WidgetLocationMode == "auto",
+        "Widget location settings default to auto, survive round trips, mark settings dirty, and clamp invalid modes.");
+}
+{
     var old = BarSettings.FromJson([], new());
     var chosen = BarSettings.FromJson(
         JsonNode.Parse("""{"attentionLight":false,"attentionBounce":true,"barBadges":false,"startCentered":true,"startWithBar":true}""")!.AsObject(), new());

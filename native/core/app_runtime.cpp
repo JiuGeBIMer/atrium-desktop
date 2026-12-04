@@ -117,7 +117,7 @@ void RecordGames(const std::vector<TaskItem>& all)
 void OnTasksChanged()
 {
     const double t0 = ClockMs();
-    WithdrawForegroundMessenger(g_app.alerts, g_app.notes.get());
+    WithdrawForegroundMessenger(g_app.alerts, g_app.notes.get(), &g_app.messengerBadges, g_app.wechat.get(), g_app.tray.get(), g_app.tasks.get());
     const std::vector<TaskItem> all = g_app.tasks->Snapshot(true);
     RecordGames(all);
     if (g_app.stage)
@@ -479,6 +479,11 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
         GetWindowThreadProcessId(window, &pid);
         MessengerFlashed(ProgramOf(window), pid);
     });
+    g_app.tasks->SetOnForeground([](HWND) {
+        if (WithdrawForegroundMessenger(g_app.alerts, g_app.notes.get(), &g_app.messengerBadges, g_app.wechat.get(), g_app.tray.get(), g_app.tasks.get()) &&
+            g_app.host)
+            PostMessageW(g_app.host, WM_BADGES, 0, 0);
+    });
     g_app.catalog = std::make_unique<AppCatalog>(g_app.host, WM_CATALOG);
     g_app.start = std::make_unique<StartMenu>(instance, *g_app.tasks, *g_app.catalog);
     MakeExtras(instance);
@@ -711,6 +716,10 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
     g_app.drainingBars.clear(), g_app.secondaryBars.clear(), g_app.bar.reset();
     g_app.chrome.reset();
     StopShellLaunch();
+    if (g_app.guard) {
+        CloseHandle(g_app.guard);
+        g_app.guard = nullptr;
+    }
     if (startupThread.joinable())
         startupThread.join();
     Log(L"core: exited");

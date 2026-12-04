@@ -9,6 +9,7 @@
 
 #include "bar_edge.h"
 #include "notice.h"
+#include "shell/messengers.h"
 #include "ui/surface.h"
 
 #include <windows.h>
@@ -49,6 +50,7 @@ public:
     // Corner radius (DIP), the bar's; the cards are concentric with it.
     void SetRadius(float dip);
     int Unread() const;
+    bool MarkMessengerRead(Messenger m, DWORD pid = 0);
 
 private:
     enum class Mode { Popup, Center };

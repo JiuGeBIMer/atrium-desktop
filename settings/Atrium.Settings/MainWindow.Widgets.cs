@@ -91,6 +91,7 @@ public sealed partial class MainWindow
         public bool? DarkInk;
         public long Stamp;
         public string? Material;
+        public string? LocationKey;
         public BarSettings? RenderedMaterial;
         public int RenderedGen = -1;
     }
@@ -197,6 +198,13 @@ public sealed partial class MainWindow
             if (preview.RenderedMaterial != null &&
                 preview.RenderedMaterial.SameMaterial(CurrentSettings) &&
                 preview.RenderedMaterial.WidgetMaterial == CurrentSettings.WidgetMaterial &&
+                preview.RenderedMaterial.WidgetLocationMode == CurrentSettings.WidgetLocationMode &&
+                preview.RenderedMaterial.WidgetLocationCountry == CurrentSettings.WidgetLocationCountry &&
+                preview.RenderedMaterial.WidgetLocationRegion == CurrentSettings.WidgetLocationRegion &&
+                preview.RenderedMaterial.WidgetLocationCity == CurrentSettings.WidgetLocationCity &&
+                preview.RenderedMaterial.WidgetLocationCoords == CurrentSettings.WidgetLocationCoords &&
+                preview.RenderedMaterial.WidgetLocationTimezone == CurrentSettings.WidgetLocationTimezone &&
+                preview.Stamp == WidgetFaces.Stamp(preview.Choice.Kind) &&
                 preview.RenderedGen == Photo.Generation)
             {
                 continue;
@@ -234,13 +242,18 @@ public sealed partial class MainWindow
             bool dark = frame.Lumas[0] > 0.5f;
             long stamp = WidgetFaces.Stamp(c.Kind);
             string material = CurrentSettings.WidgetMaterial;
-            if (preview.DarkInk != dark || preview.Stamp != stamp || preview.Material != material)
+            string locationKey =
+                $"{CurrentSettings.WidgetLocationMode}|{CurrentSettings.WidgetLocationCountry}|{CurrentSettings.WidgetLocationRegion}|" +
+                $"{CurrentSettings.WidgetLocationCity}|{CurrentSettings.WidgetLocationCoords}|{CurrentSettings.WidgetLocationTimezone}|" +
+                (c.Kind == "photos" ? Photo.Generation : 0);
+            if (preview.DarkInk != dark || preview.Stamp != stamp || preview.Material != material || preview.LocationKey != locationKey)
             {
-                face.Child = WidgetFaces.Face(c.Kind, c.Size, dark, PhotoBrush(), material);
+                face.Child = WidgetFaces.Face(c.Kind, c.Size, dark, PhotoBrush(), material, location: CurrentSettings);
                 ContinuousCorners.Install(face);
                 preview.DarkInk = dark;
                 preview.Stamp = stamp;
                 preview.Material = material;
+                preview.LocationKey = locationKey;
             }
             face.Width = tile.W;
             face.Height = tile.H;

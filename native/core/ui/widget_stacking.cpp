@@ -180,7 +180,7 @@ void PlaceNonTopmostWidget(HWND hw, HWND& after, const WidgetStackPlan& plan, DW
         after = hw;
         return;
     }
-    if (!plan.desktopRaised && after != HWND_BOTTOM && SetWindowPos(hw, HWND_BOTTOM, 0, 0, 0, 0, kFlags) && err == ERROR_ACCESS_DENIED) {
+    if (!plan.desktopHost && !plan.desktopRaised && after != HWND_BOTTOM && SetWindowPos(hw, HWND_BOTTOM, 0, 0, 0, 0, kFlags) && err == ERROR_ACCESS_DENIED) {
         after = hw;
         return;
     }
@@ -196,7 +196,69 @@ void ApplyNonTopmostOrder(const std::vector<HWND>& widgetHwnds, const WidgetStac
         PlaceNonTopmostWidget(hw, after, plan, swpErr);
 }
 
+bool WidgetsAlreadyOrdered(const std::vector<StackWindow>& windows, const WidgetStackPlan& plan, size_t desktopIdx, size_t lowestOverallIdx,
+                           bool leavingShowDesktop)
+{
+    size_t minWidgetIdx = windows.size();
+    size_t maxWidgetIdx = 0;
+    bool hasWidget = false;
+    for (size_t i = 0; i < windows.size(); ++i) {
+        const StackWindow& w = windows[i];
+        if (!w.widget)
+            continue;
+        if (!w.visible || w.iconic || w.topmost != plan.topmostFloor)
+            return false;
+        hasWidget = true;
+        minWidgetIdx = std::min(minWidgetIdx, i);
+        maxWidgetIdx = std::max(maxWidgetIdx, i);
+    }
+    if (!hasWidget)
+        return false;
+    if (plan.topmostFloor) {
+        for (size_t i = minWidgetIdx + 1; i < windows.size(); ++i)
+            if (IsTopmostAnchor(windows[i]))
+                return false;
+        return true;
+    }
+    if (plan.desktopHost && !leavingShowDesktop) {
+        if (maxWidgetIdx >= desktopIdx)
+            return false;
+        if (plan.aboveDesktop.empty()) {
+            // Only topmost windows sit above the desktop host; widgets must be below them all.
+            for (size_t i = maxWidgetIdx; i-- > 0;)
+                if (!windows[i].widget && !windows[i].sentinel && windows[i].cls != L"AtriumWidgetsLayerHelper" && !windows[i].topmost)
+                    return false;
+            return true;
+        }
+        return std::ranges::all_of(plan.aboveDesktop, [&](HWND ah) {
+            for (size_t i = 0; i < minWidgetIdx; ++i)
+                if (windows[i].hwnd == ah)
+                    return true;
+            return false;
+        });
+    }
+    if (lowestOverallIdx < windows.size())
+        return minWidgetIdx > lowestOverallIdx;
+    return std::ranges::none_of(windows.begin() + ptrdiff_t(maxWidgetIdx + 1), windows.end(), [&](const StackWindow& w) {
+        return w.visible && !w.cloaked && !w.widget && !w.sentinel && w.cls != L"AtriumWidgetsLayerHelper";
+    });
+}
+
 } // namespace
+
+bool ShouldWidgetWinEventTriggerRestack(DWORD event, bool isOurs, bool topmost, bool toolwindow, bool owned, bool clickThrough, bool inShowDesktop)
+{
+    if (isOurs)
+        return false;
+    if (event == EVENT_SYSTEM_FOREGROUND || event == EVENT_SYSTEM_MINIMIZESTART || event == EVENT_SYSTEM_MINIMIZEEND)
+        return true;
+    if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_CLOAKED || event == EVENT_OBJECT_UNCLOAKED) {
+        if (inShowDesktop && event == EVENT_OBJECT_SHOW && !clickThrough)
+            return true;
+        return !topmost && !toolwindow && !owned && !clickThrough;
+    }
+    return false;
+}
 
 WidgetStackPlan ComputeWidgetStackPlan(const std::vector<StackWindow>& windows, const RECT& monitorRect, HWND fgRoot, bool fgIsOurs, bool wasShowDesktop)
 {
@@ -209,6 +271,7 @@ WidgetStackPlan ComputeWidgetStackPlan(const std::vector<StackWindow>& windows, 
     plan.lowestClass = scan.lowestAbove ? scan.lowestAboveClass : scan.lowestOverallClass;
 
     const bool hasSentinel = sentinelIdx < windows.size();
+    plan.sentinelAtBottom = hasSentinel && (!plan.desktopHost || sentinelIdx > desktopIdx);
     const bool raisedBySentinel = plan.desktopHost && hasSentinel && desktopIdx < sentinelIdx;
     const bool raisedByApp =
         plan.desktopHost && !hasSentinel && scan.lowestOverall && desktopIdx < scan.lowestOverallIdx && (fgIsHost || (wasShowDesktop && fgIsOurs));
@@ -244,6 +307,7 @@ WidgetStackPlan ComputeWidgetStackPlan(const std::vector<StackWindow>& windows, 
         plan.after = scan.lowestOverall;
     else
         plan.after = HWND_BOTTOM;
+    plan.alreadyOrdered = WidgetsAlreadyOrdered(windows, plan, desktopIdx, scan.lowestOverallIdx, leavingShowDesktop);
     return plan;
 }
 
@@ -294,6 +358,13 @@ std::vector<StackWindow> CollectStackSnapshot(const std::vector<HWND>& widgetHwn
 
 void ApplyWidgetZOrder(const std::vector<HWND>& widgetHwnds, const WidgetStackPlan& plan, HWND topmostFloorHwnd, DWORD& swpErr, bool* restoredVisibility)
 {
+    const bool allWidgetsShown = std::ranges::all_of(widgetHwnds, [](HWND hw) { return IsWindowVisible(hw) && !IsIconic(hw); });
+    const bool floorClear = plan.topmostFloor || !topmostFloorHwnd || !(GetWindowLongPtrW(topmostFloorHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST);
+    if (plan.alreadyOrdered && allWidgetsShown && floorClear) {
+        if (restoredVisibility)
+            *restoredVisibility = false;
+        return;
+    }
     bool restored = false;
     for (HWND hw : widgetHwnds) {
         if (IsIconic(hw)) {

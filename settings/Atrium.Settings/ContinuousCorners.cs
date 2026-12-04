@@ -481,18 +481,22 @@ public sealed partial class ContinuousCorners : DependencyObject
             _nine.SetInsetScales(_raster == null ? 1 / scale : 1);
             if (_activeMask == key && _maskSource.Surface != null) return;
             var surface = await MaskForAsync(key);
-            if (ticket != _generation) return;
+            if (surface == null || ticket != _generation) return;
             _maskSource.Surface = surface;
             _activeMask = key;
         }
     }
 
     private readonly record struct MaskKey(CornerProfile Outer, CornerProfile Inner, float Stroke);
-    private static readonly Dictionary<MaskKey, (long Bytes, Task<LoadedImageSurface> Surface)> Masks = [];
+    private static readonly Dictionary<MaskKey, (long Bytes, Task<LoadedImageSurface?> Surface)> Masks = [];
     private static long _maskBytes;
-    private static Task<LoadedImageSurface> MaskForAsync(MaskKey key)
+    private static async Task<LoadedImageSurface?> MaskForAsync(MaskKey key)
     {
-        if (Masks.TryGetValue(key, out var cached)) return cached.Surface;
+        if (Masks.TryGetValue(key, out var cached))
+        {
+            try { return await cached.Surface; }
+            catch { return null; }
+        }
         int inset = (int)MathF.Ceiling(key.Outer.Reach) + 1, size = inset * 2 + 1;
         long bytes = (long)size * size * 4;
         while (Masks.Count > 0 && (Masks.Count >= 64 || _maskBytes + bytes > 4 * 1024 * 1024))
@@ -502,9 +506,25 @@ public sealed partial class ContinuousCorners : DependencyObject
             Masks.Remove(first.Key);
         }
 
-        var surface = LoadMaskAsync(key, size);
-        Masks.Add(key, (bytes, surface));
+        var task = LoadMaskAsync(key, size);
+        Masks.Add(key, (bytes, task));
         _maskBytes += bytes;
+        LoadedImageSurface? surface;
+        try { surface = await task; }
+        catch
+        {
+            if (Masks.TryGetValue(key, out var current) && ReferenceEquals(current.Surface, task))
+            {
+                _maskBytes -= current.Bytes;
+                Masks.Remove(key);
+            }
+            return null;
+        }
+        if (surface == null && Masks.TryGetValue(key, out var failed) && ReferenceEquals(failed.Surface, task))
+        {
+            _maskBytes -= failed.Bytes;
+            Masks.Remove(key);
+        }
         return surface;
     }
 
@@ -538,21 +558,25 @@ public sealed partial class ContinuousCorners : DependencyObject
         return png;
     }
 
-    private static async Task<LoadedImageSurface> LoadMaskAsync(MaskKey key, int size)
+    private static async Task<LoadedImageSurface?> LoadMaskAsync(MaskKey key, int size)
     {
         byte[] png = await Task.Run(() => EncodeMaskPngAsync(key, size));
         using var stream = new InMemoryRandomAccessStream();
         await stream.WriteAsync(png.AsBuffer());
         stream.Seek(0);
         var surface = LoadedImageSurface.StartLoadFromStream(stream);
-        var loaded = new TaskCompletionSource();
-        void OnLoaded(LoadedImageSurface s, LoadedImageSourceLoadCompletedEventArgs _)
+        var loaded = new TaskCompletionSource<bool>();
+        void OnLoaded(LoadedImageSurface s, LoadedImageSourceLoadCompletedEventArgs args)
         {
             s.LoadCompleted -= OnLoaded;
-            loaded.TrySetResult();
+            loaded.TrySetResult(args.Status == LoadedImageSourceLoadStatus.Success);
         }
         surface.LoadCompleted += OnLoaded;
-        await loaded.Task;
+        if (!await loaded.Task)
+        {
+            surface.Dispose();
+            return null;
+        }
         return surface;
     }
 }

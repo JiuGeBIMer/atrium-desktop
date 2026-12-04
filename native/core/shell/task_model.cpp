@@ -111,6 +111,8 @@ void TaskModel::Impl::OnEvent(DWORD event, HWND hwnd)
         ProcessPendingRestores();
     if (event == EVENT_SYSTEM_FOREGROUND) {
         NoteForeground(hwnd);
+        if (onForeground)
+            onForeground(hwnd);
     } else if (event == EVENT_OBJECT_DESTROY) {
         if (!infos.contains(hwnd))
             return; // not something we show
@@ -622,6 +624,8 @@ void TaskModel::SetPins(const std::vector<PinnedApp>& pins) { impl_->SetPins(pin
 void TaskModel::SetShowRunning(bool show) { impl_->SetShowRunning(show); }
 
 void TaskModel::SetOnFlash(std::function<void(HWND)> onFlash) { impl_->onFlash = std::move(onFlash); }
+
+void TaskModel::SetOnForeground(std::function<void(HWND)> onForeground) { impl_->onForeground = std::move(onForeground); }
 
 IconImage TaskModel::Icon(const std::wstring& key, int sizePx) { return impl_->Icon(key, sizePx); }
 

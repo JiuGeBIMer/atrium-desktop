@@ -294,14 +294,14 @@ struct ResponseState {
 
 enum class ResponseOwner { Unknown, Match, Mismatch, AccessDenied };
 
-ResponseOwner ClassifyResponsePid(DWORD pid, DWORD targetPid, const std::wstring& exe, std::map<DWORD, ResponseOwner>& owned)
+ResponseOwner ClassifyResponsePid(DWORD pid, DWORD targetPid, const std::wstring& exe, std::map<DWORD, ResponseOwner>& owned, bool strictPid = false)
 {
     if (auto it = owned.find(pid); it != owned.end())
         return it->second;
     ResponseOwner owner = ResponseOwner::Mismatch;
     if (targetPid != 0 && pid == targetPid) {
         owner = ResponseOwner::Match;
-    } else if (!exe.empty()) {
+    } else if ((!strictPid || targetPid == 0) && !exe.empty()) {
         if (HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
             wchar_t path[32768];
             DWORD size = DWORD(std::size(path));
@@ -324,7 +324,7 @@ bool IsElevatedPopupCandidate(HWND hwnd, const wchar_t* cls)
            _wcsicmp(cls, L"tooltips_class32") != 0 && _wcsicmp(cls, L"Shell_TrayWnd") != 0 && _wcsicmp(cls, L"TopLevelWindowForOverflowXamlIsland") != 0;
 }
 
-ResponseState CaptureResponse(const std::wstring& exe, DWORD targetPid, tray::Action action)
+ResponseState CaptureResponse(const std::wstring& exe, DWORD targetPid, tray::Action action, bool strictPid = false)
 {
     ResponseState state;
     if (exe.empty() && targetPid == 0 && action != tray::Action::Right)
@@ -333,9 +333,10 @@ ResponseState CaptureResponse(const std::wstring& exe, DWORD targetPid, tray::Ac
         const std::wstring& exe;
         DWORD targetPid;
         tray::Action action;
+        bool strictPid;
         ResponseState& state;
         std::map<DWORD, ResponseOwner> owned;
-    } ctx{exe, targetPid, action, state, {}};
+    } ctx{exe, targetPid, action, strictPid, state, {}};
     EnumWindows(
         [](HWND h, LPARAM param) -> BOOL {
             auto& c = *reinterpret_cast<Context*>(param);
@@ -347,7 +348,7 @@ ResponseState CaptureResponse(const std::wstring& exe, DWORD targetPid, tray::Ac
                 c.state.menus.insert(h);
             DWORD pid = 0;
             const DWORD thread = GetWindowThreadProcessId(h, &pid);
-            const ResponseOwner owner = pid ? ClassifyResponsePid(pid, c.targetPid, c.exe, c.owned) : ResponseOwner::Mismatch;
+            const ResponseOwner owner = pid ? ClassifyResponsePid(pid, c.targetPid, c.exe, c.owned, c.strictPid) : ResponseOwner::Mismatch;
             if (owner != ResponseOwner::Match) {
                 if (tray::ShouldObserveUnattributedMenu(nativeMenu, owner == ResponseOwner::AccessDenied, c.action == tray::Action::Right,
                                                         IsElevatedPopupCandidate(h, cls)))
@@ -377,9 +378,9 @@ bool ResponseChanged(const ResponseState& before, const ResponseState& after, tr
     return action != tray::Action::Right && after.foreground && before.foreground != after.foreground;
 }
 
-bool ForegroundExisting(const std::wstring& exe, HANDLE stopEvent)
+bool ForegroundExisting(const std::wstring& exe, DWORD targetPid, HANDLE stopEvent)
 {
-    const auto state = CaptureResponse(exe, 0, tray::Action::Left);
+    const auto state = CaptureResponse(exe, targetPid, tray::Action::Left, targetPid != 0);
     bool anyAppWindow = false;
     for (HWND h : state.visible) {
         if (GetWindow(h, GW_OWNER) || (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
@@ -398,7 +399,7 @@ bool ForegroundExisting(const std::wstring& exe, HANDLE stopEvent)
     // An app closed to its tray icon has only a hidden main window: show that one (#160).
     if (anyAppWindow)
         return false;
-    const HWND hidden = detail::FindHiddenMainWindowForExe(exe);
+    const HWND hidden = detail::FindHiddenMainWindowForExe(exe, targetPid);
     if (!hidden)
         return false;
     ShowWindowAsync(hidden, IsIconic(hidden) ? SW_RESTORE : SW_SHOW);
@@ -741,6 +742,7 @@ bool TrayModel::ClickHosted(const TrayIcon& icon, tray::HostAction hostAction, R
     const auto& fb = icon.explorerTarget;
     TrayIcon fallback{fb ? fb->tip : icon.tip, fb ? fb->exe : icon.exe};
     fallback.recordId = fb ? fb->identity : icon.recordId, fallback.shell = fb ? fb->shell : icon.shell;
+    fallback.pid = icon.pid;
     if (fb)
         fallback.runtimeId = fb->runtime, fallback.explorerTarget = fb;
     EnqueueUrgent({false, std::move(fallback), action, false, allowProgramWake});
@@ -766,14 +768,16 @@ bool TrayModel::OpenIcon(const TrayIcon& icon)
     return ClickHosted(icon, tray::HostAction::Open, {}, true) || (EnqueueUrgent({false, icon, tray::Action::Left, false, true}), true);
 }
 
-bool TrayModel::OpenExisting(const std::wstring& exe, DWORD preferredPid)
+bool TrayModel::OpenExisting(const std::wstring& exe, DWORD preferredPid, bool allowOtherPid)
 {
     if (exe.empty())
         return false;
     std::wstring lowerExe = FoldCase(exe);
     const std::vector<TrayIcon> current = Icons();
-    if (const TrayIcon* chosen = tray_detail::SelectOpenExistingIcon(current, lowerExe, preferredPid))
+    if (const TrayIcon* chosen = tray_detail::SelectOpenExistingIcon(current, lowerExe, preferredPid, allowOtherPid))
         return OpenIcon(*chosen);
+    if (preferredPid && !allowOtherPid)
+        return false;
     std::wstring fileName = PathFindFileNameW(lowerExe.c_str());
     if (MessengerOfProgram(fileName) == Messenger::None || !detail::ProcessRuns(exe))
         return false;
@@ -831,7 +835,7 @@ void TrayModel::RunClickJob(IUIAutomation* uia, const Job& job, const tray::Shel
     bool observed = result.outcome == tray::Outcome::Observed;
     if (!observed && job.action != tray::Action::Right && !job.icon.exe.empty() && !tray::IsShellExplorerExe(job.icon.exe) &&
         tray::ShouldAllowExeForegroundFallback(job.allowProgramWake))
-        observed = ForegroundExisting(job.icon.exe, stopEvent_), Log(L"tray: click foreground-existing observed=%d", observed);
+        observed = ForegroundExisting(job.icon.exe, targetPid, stopEvent_), Log(L"tray: click foreground-existing observed=%d", observed);
     const bool shown = !observed && tray_detail::ShowOverflow(uia, stopEvent_);
     Log(L"tray: click end result=%s elapsed=%llu ms", observed ? L"observed" : shown ? L"system-tray" : L"needs-user", GetTickCount64() - findStart);
     PostMessageW(notify_, msg_, observed ? 1 : shown ? 2 : 3, 0);

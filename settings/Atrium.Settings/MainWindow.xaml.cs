@@ -233,6 +233,7 @@ public sealed partial class MainWindow : Window, IDisposable
                 Changed();
             },
             () => { Changed(); if (_page == 4) { ShowWidgetMap(); RefreshGallery(); } },
+            () => { Changed(); if (_page == 4) { ShowWidgetMap(); RefreshGallery(); } },
             Changed);
     }
 

@@ -197,7 +197,7 @@ private:
     void UpdateIconVersions(const std::vector<TaskItem>& items);
     void ReleaseExcludedUpWindows();
     void Stage(const Set& keys, bool add, HWND front, bool activate, const std::unordered_map<HWND, Pose>* fly = nullptr);
-    void ParkReplacedWindows(const Set& keys, std::vector<Set>& left, std::vector<Set>& others);
+    void ParkReplacedWindows(const Set& keys, Set& left, Set& others);
     void RemoveKeysFromRecent(const Set& keys);
     void Park(HWND window, const std::wstring& key);
     void Unpark(const Set& keys, HWND front, bool activate, const std::unordered_map<HWND, Pose>* fly = nullptr, bool moveBeside = true);
@@ -329,6 +329,7 @@ private:
     bool applied_ = false;             // the settings have said once whether it is on
     std::wstring displayId_;
     HWND raise_ = nullptr;             // to put back on top once the windows coming back have
+    bool raiseActivate_ = false;
     HMONITOR monitor_ = nullptr;
     HMONITOR desktopFgMonitor_ = nullptr;
     std::vector<TaskItem> items_;

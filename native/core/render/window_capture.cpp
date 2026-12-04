@@ -1,5 +1,6 @@
 #include "render/window_capture.h"
 
+#include <d3d11_4.h>
 #include <dwmapi.h>
 #include <dxgi.h>
 #include <roapi.h>
@@ -162,6 +163,9 @@ bool WindowFrameCapturer::EnsureDevice(HRESULT* hrOut)
     }
     if (!CheckDeviceHr(hr, hrOut))
         return false;
+    ComPtr<ID3D11Multithread> multithread;
+    if (SUCCEEDED(d3dDevice_.As(&multithread)) && multithread)
+        multithread->SetMultithreadProtected(TRUE);
     ComPtr<IDXGIDevice> dxgi;
     if (!CheckDeviceHr(d3dDevice_.As(&dxgi), hrOut)) {
         ResetDevice();

@@ -272,7 +272,8 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
         const float beforeScale = scale_;
         const BarEdge beforeEdge = edge_;
         Relayout();
-        if (beforeMon && (hmonitor_ != beforeMon || !EqualRect(&monitor_, &beforeRect) || scale_ != beforeScale || edge_ != beforeEdge))
+        if (beforeMon &&
+            (hmonitor_ != beforeMon || !EqualRect(&monitor_, &beforeRect) || scale_ != beforeScale || edge_ != beforeEdge || settings_.taskbarApps != L"all"))
             GuardStacking(L"display");
         return 0;
     }
@@ -381,11 +382,13 @@ void Bar::EndDrag(bool commit)
         items_.erase(items_.begin() + from);
         items_.insert(items_.begin() + dragInsert_, std::move(t));
         auto shared = std::ranges::find_if(allItems_, [&](const TaskItem& item) { return item.key == key; });
-        TaskItem movedItem = std::move(*shared);
-        allItems_.erase(shared);
-        const std::wstring before = dragInsert_ + 1 < int(items_.size()) ? items_[size_t(dragInsert_) + 1].key : L"";
-        auto insertion = std::ranges::find_if(allItems_, [&](const TaskItem& item) { return item.key == before; });
-        allItems_.insert(insertion, std::move(movedItem));
+        if (shared != allItems_.end()) {
+            TaskItem movedItem = std::move(*shared);
+            allItems_.erase(shared);
+            const std::wstring before = dragInsert_ + 1 < int(items_.size()) ? items_[size_t(dragInsert_) + 1].key : L"";
+            auto insertion = std::ranges::find_if(allItems_, [&](const TaskItem& item) { return item.key == before; });
+            allItems_.insert(insertion, std::move(movedItem));
+        }
     }
     scene_.hoverKey = moved ? key : scene_.hoverKey;
     Relayout(); // the dropped icon slides from the pointer into its slot
@@ -620,7 +623,10 @@ void Bar::ShowTooltip()
         return;
     }
     MONITORINFO mi{sizeof(mi)};
-    GetMonitorInfoW(hmonitor_, &mi);
+    if (!GetMonitorInfoW(hmonitor_, &mi)) {
+        tooltip_->Hide(false);
+        return;
+    }
     const int margin = Px(8, scale_);
     const float maxTextW = std::min(320.f, float(mi.rcWork.right - mi.rcWork.left - 2 * margin) / scale_ - 2 * kTooltipPadX);
     winrt::com_ptr<IDWriteTextFormat> format;

@@ -12,9 +12,11 @@
 #include <winrt/Windows.Foundation.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cwchar>
 #include <mutex>
 #include <string_view>
 #include <unordered_map>
@@ -173,6 +175,146 @@ std::string ReadAsyncResponse(HINTERNET request, AsyncHttpContext& ctx, HANDLE q
 // A place on the globe: what a service or the cache says is only used if it is one (the URLs have room for no more).
 bool IsValidWeatherCoords(double lat, double lon) { return std::isfinite(lat) && std::isfinite(lon) && std::fabs(lat) <= 90 && std::fabs(lon) <= 180; }
 
+bool ParseWeatherCoords(const std::wstring& text, double& lat, double& lon)
+{
+    const size_t comma = text.find(L',');
+    if (comma == std::wstring::npos)
+        return false;
+    const std::wstring a = text.substr(0, comma), b = text.substr(comma + 1);
+    auto parseOne = [](const std::wstring& s, double& out) {
+        const wchar_t* start = s.c_str();
+        wchar_t* end = nullptr;
+        errno = 0;
+        const double val = std::wcstod(start, &end);
+        if (end == start || errno == ERANGE)
+            return false;
+        while (*end != L'\0' && iswspace(*end))
+            ++end;
+        if (*end != L'\0')
+            return false;
+        out = val;
+        return true;
+    };
+    double pLat = 0, pLon = 0;
+    if (!parseOne(a, pLat) || !parseOne(b, pLon) || !IsValidWeatherCoords(pLat, pLon))
+        return false;
+    lat = pLat;
+    lon = pLon;
+    return true;
+}
+
+namespace {
+
+std::wstring LowerAsciiCopy(std::wstring_view s)
+{
+    std::wstring out(s);
+    for (wchar_t& ch : out)
+        if (ch >= L'A' && ch <= L'Z')
+            ch = wchar_t(ch - L'A' + L'a');
+    return out;
+}
+
+int MatchPlaceField(const std::wstring& candidate, const std::wstring& preferred)
+{
+    if (preferred.empty() || candidate.empty())
+        return 0;
+    const std::wstring a = LowerAsciiCopy(candidate), b = LowerAsciiCopy(preferred);
+    if (a == b)
+        return 4;
+    if (a.find(b) != std::wstring::npos || b.find(a) != std::wstring::npos)
+        return 2;
+    return 0;
+}
+
+std::wstring FormatWeatherCoords(double lat, double lon)
+{
+    if (!IsValidWeatherCoords(lat, lon))
+        return {};
+    wchar_t buf[64]{};
+    swprintf_s(buf, L"%.4f,%.4f", lat, lon);
+    return buf;
+}
+
+} // namespace
+
+bool WeatherCacheMatches(const Weather& w, const WeatherLocationOverride& loc, bool english)
+{
+    if (!w.ok)
+        return true;
+    const wchar_t* wantLang = english ? L"en" : L"zh";
+    if (w.cacheLang != wantLang || w.cacheManual != loc.manual)
+        return false;
+    if (!loc.manual)
+        return true;
+    const std::wstring wantCoords = IsValidWeatherCoords(loc.lat, loc.lon) ? FormatWeatherCoords(loc.lat, loc.lon) : std::wstring{};
+    return w.cacheCountry == loc.country && w.cacheRegion == loc.region && w.cacheCity == loc.city && w.cacheCoords == wantCoords;
+}
+
+bool ParseWeatherGeocodingJson(const std::string& body, double& lat, double& lon, std::wstring& resolvedCity, const std::wstring& preferredCountry,
+                               const std::wstring& preferredRegion)
+{
+    json::JsonObject o{nullptr};
+    json::JsonArray results{nullptr};
+    if (!TryParseJson(body, o) || !NamedArr(o, L"results", results) || results.Size() == 0)
+        return false;
+    int bestScore = -1;
+    double bestLat = 0, bestLon = 0;
+    std::wstring bestCity;
+    for (uint32_t i = 0; i < results.Size(); ++i) {
+        if (results.GetAt(i).ValueType() != json::JsonValueType::Object)
+            continue;
+        const json::JsonObject r = results.GetObjectAt(i);
+        if (!r.HasKey(L"latitude") || !r.HasKey(L"longitude") || r.GetNamedValue(L"latitude").ValueType() != json::JsonValueType::Number ||
+            r.GetNamedValue(L"longitude").ValueType() != json::JsonValueType::Number)
+            continue;
+        const double pLat = r.GetNamedNumber(L"latitude", 0), pLon = r.GetNamedNumber(L"longitude", 0);
+        if (!IsValidWeatherCoords(pLat, pLon))
+            continue;
+        int score = MatchPlaceField(JsonString(r, L"country"), preferredCountry);
+        score += std::max(MatchPlaceField(JsonString(r, L"admin1"), preferredRegion), MatchPlaceField(JsonString(r, L"admin2"), preferredRegion));
+        if (score > bestScore) {
+            bestScore = score;
+            bestLat = pLat;
+            bestLon = pLon;
+            bestCity = JsonString(r, L"name");
+        }
+    }
+    if (bestScore < 0)
+        return false;
+    lat = bestLat;
+    lon = bestLon;
+    resolvedCity = std::move(bestCity);
+    return true;
+}
+
+namespace {
+
+std::wstring UrlEncodeUtf8(const std::wstring& input)
+{
+    if (input.empty())
+        return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, input.data(), int(input.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0)
+        return {};
+    std::string utf8(size_t(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, input.data(), int(input.size()), utf8.data(), n, nullptr, nullptr);
+    std::wstring out;
+    out.reserve(utf8.size() * 3);
+    constexpr wchar_t kHex[] = L"0123456789ABCDEF";
+    for (unsigned char ch : utf8) {
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' || ch == '~') {
+            out.push_back(wchar_t(ch));
+        } else {
+            out.push_back(L'%');
+            out.push_back(kHex[(ch >> 4) & 0xF]);
+            out.push_back(kHex[ch & 0xF]);
+        }
+    }
+    return out;
+}
+
+} // namespace
+
 struct WeatherSource::State : std::enable_shared_from_this<WeatherSource::State> {
     State() : quitEvent_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
     State(const State&) = delete;
@@ -186,6 +328,7 @@ struct WeatherSource::State : std::enable_shared_from_this<WeatherSource::State>
     std::string Get(const std::wstring& url, bool direct);
     std::string GetAny(const std::wstring& url);
     std::wstring PlaceName(double lat, double lon, bool english);
+    bool GeocodeManual(const WeatherLocationOverride& loc, double& lat, double& lon, std::wstring& city, bool english);
     bool Locate(double& lat, double& lon, std::wstring& city, bool english);
     bool LocateByIp(double& lat, double& lon, std::wstring& city, bool english, bool located);
     bool Fetch(bool english);
@@ -202,6 +345,8 @@ private:
     HANDLE quitEvent_ = nullptr;
     std::wstring cachePath_, lastName_;
     Weather latest_;
+    WeatherLocationOverride location_;
+    uint64_t fetchGen_ = 0;
     double lastLat_ = 1000, lastLon_ = 1000;
     Fetcher fetcher_;
 };
@@ -443,6 +588,19 @@ json::JsonObject ToJson(const Weather& w)
         o.SetNamedValue(L"lat", json::JsonValue::CreateNumberValue(w.lat));
         o.SetNamedValue(L"lon", json::JsonValue::CreateNumberValue(w.lon));
     }
+    if (w.hasUtcOffset)
+        o.SetNamedValue(L"utcOffsetSeconds", json::JsonValue::CreateNumberValue(w.utcOffsetSeconds));
+    o.SetNamedValue(L"cacheManual", json::JsonValue::CreateBooleanValue(w.cacheManual));
+    if (!w.cacheCountry.empty())
+        o.SetNamedValue(L"cacheCountry", json::JsonValue::CreateStringValue(w.cacheCountry));
+    if (!w.cacheRegion.empty())
+        o.SetNamedValue(L"cacheRegion", json::JsonValue::CreateStringValue(w.cacheRegion));
+    if (!w.cacheCity.empty())
+        o.SetNamedValue(L"cacheCity", json::JsonValue::CreateStringValue(w.cacheCity));
+    if (!w.cacheCoords.empty())
+        o.SetNamedValue(L"cacheCoords", json::JsonValue::CreateStringValue(w.cacheCoords));
+    if (!w.cacheLang.empty())
+        o.SetNamedValue(L"cacheLang", json::JsonValue::CreateStringValue(w.cacheLang));
     json::JsonArray hours, days;
     for (const WeatherHour& h : w.hours) {
         json::JsonObject x;
@@ -481,6 +639,16 @@ bool FromJson(const json::JsonObject& o, Weather& w)
     w.lon = JsonNumber(o, L"lon");
     w.placed = o.HasKey(L"lat") && o.HasKey(L"lon") && o.GetNamedValue(L"lat").ValueType() == json::JsonValueType::Number &&
                o.GetNamedValue(L"lon").ValueType() == json::JsonValueType::Number && IsValidWeatherCoords(w.lat, w.lon);
+    if (o.HasKey(L"utcOffsetSeconds") && o.GetNamedValue(L"utcOffsetSeconds").ValueType() == json::JsonValueType::Number) {
+        w.utcOffsetSeconds = int(o.GetNamedNumber(L"utcOffsetSeconds", 0));
+        w.hasUtcOffset = true;
+    }
+    w.cacheManual = JsonBool(o, L"cacheManual", false);
+    w.cacheCountry = JsonString(o, L"cacheCountry");
+    w.cacheRegion = JsonString(o, L"cacheRegion");
+    w.cacheCity = JsonString(o, L"cacheCity");
+    w.cacheCoords = JsonString(o, L"cacheCoords");
+    w.cacheLang = JsonString(o, L"cacheLang");
     json::JsonArray hours{nullptr}, days{nullptr};
     if (NamedArr(o, L"hours", hours)) {
         for (const auto& v : hours) {
@@ -553,6 +721,23 @@ std::wstring WeatherCondition(int code)
     }
 }
 
+namespace {
+
+struct WeatherCacheCoord {
+    std::mutex mu;
+    WeatherLocationOverride latestLocation;
+    bool hasLocation = false;
+    bool latestEnglish = false;
+};
+
+WeatherCacheCoord& CacheCoord()
+{
+    static WeatherCacheCoord c;
+    return c;
+}
+
+} // namespace
+
 std::wstring WeatherCachePath()
 {
     std::wstring path = SettingsPath();
@@ -602,10 +787,39 @@ void WeatherSource::SetActive(bool on)
     state_->wake_.notify_all();
 }
 
+void WeatherSource::SetLocation(const WeatherLocationOverride& location)
+{
+    const bool english = LanguageIsEnglish();
+    HWND notify = nullptr;
+    {
+        std::lock_guard cg(CacheCoord().mu);
+        CacheCoord().latestLocation = location;
+        CacheCoord().latestEnglish = english;
+        CacheCoord().hasLocation = true;
+        std::lock_guard g(state_->lock_);
+        const bool cacheOk = WeatherCacheMatches(state_->latest_, location, english);
+        if (location == state_->location_ && cacheOk)
+            return;
+        state_->location_ = location;
+        if (!cacheOk)
+            state_->latest_ = Weather{};
+        ++state_->fetchGen_;
+        state_->dirty_ = true;
+        notify = state_->notify_;
+    }
+    if (notify)
+        PostMessageW(notify, state_->message_, 0, 0);
+    state_->wake_.notify_all();
+}
+
 void WeatherSource::Refresh()
 {
+    const bool english = LanguageIsEnglish();
     {
+        std::lock_guard cg(CacheCoord().mu);
+        CacheCoord().latestEnglish = english;
         std::lock_guard g(state_->lock_);
+        ++state_->fetchGen_;
         state_->dirty_ = true;
     }
     state_->wake_.notify_all();
@@ -709,6 +923,10 @@ bool ParseWeatherForecastJson(const std::string& body, double lat, double lon, c
     Weather w;
     w.city = city, w.lat = lat, w.lon = lon, w.placed = IsValidWeatherCoords(lat, lon), w.temp = float(JsonNumber(cur, L"temperature_2m")),
     w.code = int(JsonNumber(cur, L"weather_code")), w.day = JsonNumber(cur, L"is_day", 1) != 0;
+    if (o.HasKey(L"utc_offset_seconds") && o.GetNamedValue(L"utc_offset_seconds").ValueType() == json::JsonValueType::Number) {
+        w.utcOffsetSeconds = int(o.GetNamedNumber(L"utc_offset_seconds", 0));
+        w.hasUtcOffset = true;
+    }
     const int64_t now = Minutes(JsonString(cur, L"time"));
     std::vector<HourItem> items;
     auto isNum = [](const json::JsonArray& a, uint32_t i) { return a.GetAt(i).ValueType() == json::JsonValueType::Number; };
@@ -735,14 +953,57 @@ bool ParseWeatherForecastJson(const std::string& body, double lat, double lon, c
     return (!w.hours.empty() && !w.days.empty()) ? (w.hi = w.days[0].hi, w.lo = w.days[0].lo, w.ok = true, out = std::move(w), true) : false;
 }
 
+bool WeatherSource::State::GeocodeManual(const WeatherLocationOverride& loc, double& lat, double& lon, std::wstring& city, bool english)
+{
+    if (loc.city.empty())
+        return false;
+    const std::wstring url =
+        L"https://geocoding-api.open-meteo.com/v1/search?name=" + UrlEncodeUtf8(loc.city) + L"&count=5&language=" + (english ? L"en" : L"zh") + L"&format=json";
+    const std::string body = GetAny(url);
+    if (quit_.load())
+        return false;
+    std::wstring resolved;
+    if (!ParseWeatherGeocodingJson(body, lat, lon, resolved, loc.country, loc.region))
+        return false;
+    city = !loc.city.empty() ? loc.city : resolved;
+    Log(L"weather: geocoded manual city %s (%.4f, %.4f)", city.c_str(), lat, lon);
+    return true;
+}
+
 bool WeatherSource::State::Fetch(bool english)
 {
+    WeatherLocationOverride loc;
+    uint64_t gen = 0;
+    {
+        std::lock_guard g(lock_);
+        loc = location_;
+        gen = fetchGen_;
+    }
+    auto isStaleLocked = [&] { return quit_.load() || gen != fetchGen_ || !(loc == location_) || english != LanguageIsEnglish(); };
     double lat = 0, lon = 0;
     std::wstring city;
-    if (!Locate(lat, lon, city, english)) {
+    if (loc.manual) {
+        if (IsValidWeatherCoords(loc.lat, loc.lon)) {
+            lat = loc.lat;
+            lon = loc.lon;
+            city = loc.city;
+        } else if (!GeocodeManual(loc, lat, lon, city, english)) {
+            if (quit_.load())
+                return false;
+            std::lock_guard g(lock_);
+            if (isStaleLocked())
+                return false;
+            latest_.city = loc.city;
+            latest_.error = Tr(L"Location unavailable");
+            Log(L"weather: manual location unresolved (%s)", loc.city.c_str());
+            return false;
+        }
+    } else if (!Locate(lat, lon, city, english)) {
         if (quit_.load())
             return false;
         std::lock_guard g(lock_);
+        if (isStaleLocked())
+            return false;
         if (!latest_.placed) {
             latest_.ok = latest_.ok && !latest_.hours.empty();
             latest_.error = Tr(L"Location unavailable");
@@ -767,19 +1028,30 @@ bool WeatherSource::State::Fetch(bool english)
     Weather w;
     if (!ParseWeatherForecastJson(forecast, lat, lon, city, english, w)) {
         std::lock_guard g(lock_);
+        if (isStaleLocked())
+            return false;
         latest_.error = Tr(L"Weather unavailable");
         Log(L"weather: no forecast for %s", city.c_str());
         return false;
     }
-    if (quit_.load())
-        return false;
-    if (!WriteTextFile(cachePath_, std::wstring(ToJson(w).Stringify())))
-        Log(L"weather: could not write cache %s (%lu)", cachePath_.c_str(), GetLastError());
-    if (quit_.load())
-        return false;
-    Log(L"weather: %s %.0f° %s", w.city.c_str(), w.temp, WeatherCondition(w.code).c_str());
-    std::lock_guard g(lock_);
-    latest_ = std::move(w);
+    w.cacheManual = loc.manual;
+    w.cacheCountry = loc.country;
+    w.cacheRegion = loc.region;
+    w.cacheCity = loc.city;
+    w.cacheCoords = (loc.manual && IsValidWeatherCoords(loc.lat, loc.lon)) ? FormatWeatherCoords(loc.lat, loc.lon) : std::wstring{};
+    w.cacheLang = english ? L"en" : L"zh";
+    const std::wstring jsonText(ToJson(w).Stringify());
+    {
+        std::lock_guard cg(CacheCoord().mu);
+        std::lock_guard g(lock_);
+        if (isStaleLocked())
+            return false;
+        const bool cacheMatchesGlobal = !CacheCoord().hasLocation || (CacheCoord().latestLocation == loc && CacheCoord().latestEnglish == english);
+        if (cacheMatchesGlobal && !WriteTextFile(cachePath_, jsonText))
+            Log(L"weather: could not write cache %s (%lu)", cachePath_.c_str(), GetLastError());
+        Log(L"weather: %s %.0f° %s", w.city.c_str(), w.temp, WeatherCondition(w.code).c_str());
+        latest_ = std::move(w);
+    }
     return true;
 }
 
