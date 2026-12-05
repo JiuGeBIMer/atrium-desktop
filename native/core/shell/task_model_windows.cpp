@@ -4,6 +4,8 @@
 #include "shell/shell_icon.h"
 #include "shell/task_rules.h"
 
+#include "win32_path.h"
+
 #include <windows.h>
 #include <appmodel.h>
 #include <dwmapi.h>
@@ -188,9 +190,11 @@ TaskWinInfo ComputeTaskWinInfo(HWND h, DWORD pid, const wchar_t* cls)
             wi.exePath = TaskProcessImagePath(proc.get());
             if (wi.aumid.empty())
                 wi.aumid = PackagedAumid(proc.get());
-            if (wi.aumid.empty() && wcscmp(cls, L"CabinetWClass") == 0 && Lower(PathFindFileNameW(wi.exePath.c_str())) == L"explorer.exe")
-                wi.aumid = L"Microsoft.Windows.Explorer";
         }
+        if (wi.exePath.empty())
+            wi.exePath = ProcessImagePathFromSystemPid(pid);
+        if (wi.aumid.empty() && !wi.exePath.empty() && wcscmp(cls, L"CabinetWClass") == 0 && Lower(PathFindFileNameW(wi.exePath.c_str())) == L"explorer.exe")
+            wi.aumid = L"Microsoft.Windows.Explorer";
     }
     if (proc) {
         FILETIME c{}, e{}, k{}, u{};

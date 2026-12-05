@@ -318,6 +318,7 @@ private:
     bool debugCapturable_ = false;
     uint64_t dropId_ = 0;
     bool ShowOwnWindowsToCapture(bool visible); // render thread; waits for the UI thread
+    bool OwnWindowsVisibleInCapture() const { return captureVisible_.load(std::memory_order_acquire) && !captureDesynced_; }
     HWND visual_ = nullptr;
     HWND input_ = nullptr;
     void UpdateAppBar(HMONITOR monitor, RECT bounds, int reserve);
@@ -369,7 +370,7 @@ private:
     bool trayHeldUp_ = false;  // the system taskbar is up without the user (logged once)
     HWND previousForeground_ = nullptr;
     RECT applied_{};      // last window rect given to SetWindowPos
-    int appliedRgn_[7]{}; // bar width, height, radius, insets, extension and edge of the last region
+    int appliedRgn_[9]{}; // bar width, height, radius, insets, extension, edge and client size of the last region
     // Room around the shape inside the windows (px): sides (shadow plus the
     // magnified bar's stretch), top (shadow plus magnified icons).
     int insetX_ = 0, insetTop_ = 0;

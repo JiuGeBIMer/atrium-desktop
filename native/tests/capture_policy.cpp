@@ -295,4 +295,19 @@ TEST(CapturePolicyTest, MonitorCaptureFailureAndRenderRetryBackoff)
         << "display generation change resets MonitorCapture backoff and tries Duplication again";
 }
 
+TEST(CapturePolicyTest, DefersBlackoutExitWhileScreenHidden)
+{
+    constexpr uintptr_t kMonA = 0x1001;
+    CapturePolicy policy;
+    policy.BeginSession(kMonA, 1);
+    policy.OnDuplicationUnavailable(1000, CapturePolicy::DuplicationFailure::Transient, kMonA, 1);
+    policy.OnMonitorCaptureFailed(2000, kMonA, 1);
+
+    EXPECT_FALSE(policy.ShouldExitBlackoutWallpaper(false, true, 16999)) << "does not exit before blackout expiry while hidden";
+    EXPECT_FALSE(policy.ShouldExitBlackoutWallpaper(true, true, 16999)) << "does not exit before blackout expiry while visible";
+    EXPECT_FALSE(policy.ShouldExitBlackoutWallpaper(false, true, 17000)) << "defers blackout exit when needScreen is false";
+    EXPECT_TRUE(policy.ShouldExitBlackoutWallpaper(true, true, 17000)) << "exits blackout once screen demand returns";
+    EXPECT_FALSE(policy.ShouldExitBlackoutWallpaper(true, false, 17000)) << "no blackout exit when not in blackout wallpaper";
+}
+
 } // namespace

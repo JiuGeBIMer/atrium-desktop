@@ -1,6 +1,7 @@
 #include "bar.h"
 #include "clock.h"
 #include "localization.h"
+#include "log.h"
 #include "render/ui_font.h"
 #include "shell/task_rules.h"
 #include "ui/surface.h"
@@ -124,6 +125,7 @@ bool Bar::HandleInputTimer(HWND h, WPARAM w)
         KillTimer(h, kSlideTimer);
         if (tucked_ && !slidOut_) {
             slidOut_ = true;
+            Log(L"bar: hidden (slid out)");
             Relayout(); // hides the windows; the render thread rests
             WatchNear(); // nothing to answer now: let it fall back
         }

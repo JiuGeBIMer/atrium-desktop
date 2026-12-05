@@ -505,11 +505,12 @@ void Bar::SetRegion(bool extended)
     regionExtended_ = extended;
     const int barW = int(scene_.bar.right - scene_.bar.left), barH = int(scene_.bar.bottom - scene_.bar.top);
     const int ext = extended ? rise_ : 0;
-    const int rgnMetrics[7] = {barW, barH, radius_, insetX_, insetTop_, ext, int(edge_)};
-    if (std::memcmp(appliedRgn_, rgnMetrics, sizeof(rgnMetrics)) == 0)
-        return;
     RECT cr{};
     GetClientRect(input_, &cr);
+    const int clientW = int(cr.right - cr.left), clientH = int(cr.bottom - cr.top);
+    const int rgnMetrics[9] = {barW, barH, radius_, insetX_, insetTop_, ext, int(edge_), clientW, clientH};
+    if (std::memcmp(appliedRgn_, rgnMetrics, sizeof(rgnMetrics)) == 0)
+        return;
     const EdgeFrame frame{edge_, cr};
     const RECT shape = frame.ToArea(RECT{insetX_, insetTop_, insetX_ + barW, insetTop_ + barH});
     HRGN rgn = ContinuousRegion(RECT{shape.left, shape.top, shape.right + 1, shape.bottom + 1}, radius_);
@@ -715,8 +716,14 @@ void Bar::UpdateAutoHide()
     if (tuck) {
         HideTooltip();
         SetRegion(false);
-        // The painter's slide out takes kSlideOutMs; then the windows go.
-        SetTimer(input_, kSlideTimer, UINT(BarPainter::kSlideOutMs) + 60, nullptr);
+        if (!appliedVisible_) {
+            KillTimer(input_, kSlideTimer);
+            slidOut_ = true;
+            Log(L"bar: starts hidden under foreground fullscreen app");
+        } else {
+            // The painter's slide out takes kSlideOutMs; then the windows go.
+            SetTimer(input_, kSlideTimer, UINT(BarPainter::kSlideOutMs) + 60, nullptr);
+        }
         UpdateNearWatch();
         Publish();
         return;

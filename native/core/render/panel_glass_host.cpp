@@ -245,13 +245,14 @@ PanelGlassHost::StepResult PanelGlassHost::SyncPanelCaptures(const std::vector<G
 {
     // A menu or Stage Manager can remain on a different display from the Dock.
     std::erase_if(panelCaptures_, [&](const auto& entry) {
-        return std::none_of(panels.begin(), panels.end(),
-                            [&](const GlassPanel& p) { return !p.desktop && MonitorFromRect(&p.window, MONITOR_DEFAULTTONEAREST) == entry.first; });
+        return std::none_of(panels.begin(), panels.end(), [&](const GlassPanel& p) {
+            return !p.desktop && p.visible && MonitorFromRect(&p.window, MONITOR_DEFAULTTONEAREST) == entry.first;
+        });
     });
     const std::wstring remoteMode = widgetBackdrop == L"wallpaper" ? L"wallpaper" : L"desktop";
     for (const GlassPanel& p : panels) {
         HMONITOR monitor = MonitorFromRect(&p.window, MONITOR_DEFAULTTONEAREST);
-        if (p.desktop || monitor == captureMonitor_ || panelCaptures_.contains(monitor))
+        if (p.desktop || !p.visible || monitor == captureMonitor_ || panelCaptures_.contains(monitor))
             continue;
         MONITORINFO info{sizeof(info)};
         if (!monitor || GetMonitorInfoW(monitor, &info) == FALSE)

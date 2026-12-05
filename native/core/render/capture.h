@@ -91,9 +91,10 @@ public:
 
     ID3D11Texture2D* Acquire() override;
     void Release() override;
-    bool RequiresPolling() const override { return true; }
+    bool RequiresPolling() const override { return !paused_ && dup_ != nullptr; }
     bool Lost() const override { return lost_; }
     bool KeepsOwnWindowsOut() const override { return true; }
+    void SetPaused(bool paused) override;
     static bool Temporary(HRESULT why);
 
 private:
@@ -101,6 +102,7 @@ private:
     winrt::com_ptr<ID3D11Texture2D> texture_;
     bool acquired_ = false;
     bool lost_ = false;
+    bool paused_ = false;
 };
 
 // On a hybrid laptop DXGI lists the screens only under the GPU Windows placed

@@ -294,10 +294,25 @@ std::unique_ptr<DuplicationCapture> DuplicationCapture::Create(const Gpu& gpu, H
 
 DuplicationCapture::~DuplicationCapture() { DuplicationCapture::Release(); }
 
+void DuplicationCapture::SetPaused(bool paused)
+{
+    if (paused == paused_)
+        return;
+    paused_ = paused;
+    if (paused_) {
+        Release();
+        if (dup_) {
+            dup_ = nullptr;
+            Log(L"capture: paused (DXGI Desktop Duplication)");
+        }
+        lost_ = false;
+    }
+}
+
 ID3D11Texture2D* DuplicationCapture::Acquire()
 {
     Release();
-    if (lost_)
+    if (paused_ || lost_ || !dup_)
         return nullptr;
 
     DXGI_OUTDUPL_FRAME_INFO info{};
@@ -326,6 +341,8 @@ void DuplicationCapture::Release()
         return;
     texture_ = nullptr;
     acquired_ = false;
+    if (!dup_)
+        return;
     HRESULT hr = dup_->ReleaseFrame();
     if (FAILED(hr)) {
         lost_ = true;

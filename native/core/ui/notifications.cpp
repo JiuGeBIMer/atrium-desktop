@@ -144,13 +144,13 @@ int Notifications::QuietState() const
     QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
     if (FAILED(SHQueryUserNotificationState(&state)))
         return QUNS_ACCEPTS_NOTIFICATIONS;
-    const bool checkFs = state == QUNS_BUSY || state == QUNS_ACCEPTS_NOTIFICATIONS || state == QUNS_APP;
+    const bool ours = state == QUNS_QUIET_TIME && quietIsOurs && quietIsOurs();
+    const bool checkFs = ours || state == QUNS_BUSY || state == QUNS_ACCEPTS_NOTIFICATIONS || state == QUNS_APP;
     const HMONITOR fgMon = checkFs ? MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONULL) : nullptr;
     const RECT bar = corner_ ? RECT{} : (barRect ? barRect() : (bellRect ? bellRect() : RECT{}));
     const HMONITOR popMon = checkFs ? MonitorFromRect(&bar, MONITOR_DEFAULTTOPRIMARY) : nullptr;
     const bool fs = (fgMon && FullScreenInFront(fgMon)) || (popMon && popMon != fgMon && FullScreenInFront(popMon));
     const bool game = fs && notifyFullscreen_ && ((fgMon && GameInFront(fgMon)) || (popMon && popMon != fgMon && GameInFront(popMon)));
-    const bool ours = state == QUNS_QUIET_TIME && quietIsOurs && quietIsOurs();
     if (notification::AcceptsNotificationPopup(state, ours, fs, notifyFullscreen_, game))
         return QUNS_ACCEPTS_NOTIFICATIONS;
     return (state == QUNS_ACCEPTS_NOTIFICATIONS || state == QUNS_APP) ? int(QUNS_BUSY) : int(state);

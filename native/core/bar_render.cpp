@@ -167,6 +167,12 @@ GlassParams BarFrameParams(const Settings& settings, float scale, const BarFrame
 
 std::wstring RemoteBackdropMode(const Settings& s) { return s.widgetBackdrop == L"wallpaper" ? L"wallpaper" : L"desktop"; }
 
+bool HasVisibleScreenPanelOnMonitor(const std::vector<GlassPanel>& panels, HMONITOR monitor)
+{
+    return std::ranges::any_of(
+        panels, [monitor](const GlassPanel& p) { return p.visible && !p.desktop && MonitorFromRect(&p.window, MONITOR_DEFAULTTONEAREST) == monitor; });
+}
+
 } // namespace
 
 struct BarRender {
@@ -250,10 +256,6 @@ struct BarRender {
         } catch (const winrt::hresult_error& e) {
             Log(L"render: monitor capture failed (0x%08X); falling back to wallpaper and refreshing displays", static_cast<unsigned>(e.code()));
             bar.capturePolicy_.OnMonitorCaptureFailed(GetTickCount64(), monitorId, captureGeneration);
-            if (!bar.ShowOwnWindowsToCapture(true)) {
-                stop = CaptureSyncStop();
-                return nullptr;
-            }
             if (bar.input_)
                 PostMessageW(bar.input_, Bar::WM_BAR_LAYOUT, 1, 0);
             blackOut = !remote;
@@ -261,55 +263,83 @@ struct BarRender {
         }
     }
 
-    std::unique_ptr<BackdropSource> SelectInitialCapture(const Gpu& gpu, Bar::SessionEnd& stop)
+    bool NeedPrimaryScreen() const { return snap.visible || HasVisibleScreenPanelOnMonitor(snap.panels, captureMonitor); }
+
+    enum class DuplicationOpenOutcome { Opened, Deferred, Fallback, Stop };
+
+    DuplicationOpenOutcome OpenInitialDuplication(const Gpu& gpu, uintptr_t monitorId, std::unique_ptr<BackdropSource>& outCapture, Bar::SessionEnd& stop)
     {
+        HRESULT why = S_OK;
+        bool elsewhere = false;
+        outCapture = DuplicationCapture::Create(gpu, snap.hmonitor, why, elsewhere);
+        if (outCapture) {
+            duplicationRetryAtMs = 0;
+            duplicationRetryLogged = false;
+            bar.capturePolicy_.OnDuplicationRecovered();
+            return DuplicationOpenOutcome::Opened;
+        }
+        if (DuplicationCapture::Temporary(why)) {
+            if (DeviceLost(gpu, L"select capture")) {
+                duplicationRetryAtMs = 0;
+                duplicationRetryLogged = false;
+                stop = Bar::SessionEnd::Retry;
+                return DuplicationOpenOutcome::Stop;
+            }
+            if (!duplicationRetryLogged) {
+                Log(L"render: desktop duplication unavailable for now (0x%08X), trying again every second", static_cast<unsigned>(why));
+                duplicationRetryLogged = true;
+            }
+            duplicationRetryAtMs = GetTickCount64() + 1000;
+            return DuplicationOpenOutcome::Deferred;
+        }
+        duplicationRetryAtMs = 0;
+        duplicationRetryLogged = false;
+        if (IsDeviceRemovedHr(why) || DeviceLost(gpu, L"duplication init")) {
+            stop = Bar::SessionEnd::Retry;
+            return DuplicationOpenOutcome::Stop;
+        }
+        if (elsewhere)
+            PreferPowerSavingGpu();
+        const auto reason = elsewhere ? CapturePolicy::DuplicationFailure::Elsewhere : CapturePolicy::DuplicationFailure::Transient;
+        bar.capturePolicy_.OnDuplicationUnavailable(GetTickCount64(), reason, monitorId, captureGeneration);
+        Log(L"render: desktop duplication unavailable (0x%08X); Windows.Graphics.Capture, Atrium kept out of screenshots", static_cast<unsigned>(why));
+        return DuplicationOpenOutcome::Fallback;
+    }
+
+    std::unique_ptr<BackdropSource> SelectInitialCapture(const Gpu& gpu, bool& deferred, Bar::SessionEnd& stop)
+    {
+        deferred = false;
+        if (!NeedPrimaryScreen()) {
+            duplicationRetryAtMs = 0;
+            duplicationRetryLogged = false;
+            deferred = true;
+            blackOut = false;
+            return nullptr;
+        }
         const auto monitorId = reinterpret_cast<uintptr_t>(captureMonitor);
         bar.capturePolicy_.BeginSession(monitorId, captureGeneration);
         const CapturePolicy::InitialSource initial = bar.capturePolicy_.ChooseInitialSource(remote, GetTickCount64());
         blackOut = !remote && initial == CapturePolicy::InitialSource::Wallpaper;
         std::unique_ptr<BackdropSource> capture;
         if (initial == CapturePolicy::InitialSource::Wallpaper) {
+            duplicationRetryAtMs = 0;
+            duplicationRetryLogged = false;
             capture = std::make_unique<WallpaperCapture>(gpu, snap.hmonitor, bar.frame_, remote ? remoteBackdropMode : std::wstring(L"wallpaper"));
             Log(remote ? L"render: remote-control mode, the glass shows %s" : L"render: the glass shows the wallpaper for now", remoteBackdropMode.c_str());
-        } else if (initial == CapturePolicy::InitialSource::Duplication) {
-            HRESULT why = S_OK;
-            bool elsewhere = false;
-            for (int tries = 0;; ++tries) {
-                capture = DuplicationCapture::Create(gpu, snap.hmonitor, why, elsewhere);
-                if (capture || !DuplicationCapture::Temporary(why))
-                    break;
-                if (DeviceLost(gpu, L"select capture")) {
-                    stop = Bar::SessionEnd::Retry;
-                    return nullptr;
-                }
-                if (tries == 0)
-                    Log(L"render: desktop duplication unavailable for now (0x%08X), trying again every second", static_cast<unsigned>(why));
-                if (WaitForSingleObject(bar.quit_, 1000) != WAIT_TIMEOUT) {
-                    stop = Bar::SessionEnd::Exit;
-                    return nullptr;
-                }
-            }
-            if (capture)
-                bar.capturePolicy_.OnDuplicationRecovered();
-            if (!capture && (IsDeviceRemovedHr(why) || DeviceLost(gpu, L"duplication init"))) {
-                stop = Bar::SessionEnd::Retry;
+            return capture;
+        }
+        if (initial == CapturePolicy::InitialSource::Duplication) {
+            const DuplicationOpenOutcome outcome = OpenInitialDuplication(gpu, monitorId, capture, stop);
+            if (outcome == DuplicationOpenOutcome::Opened)
+                return capture;
+            if (outcome == DuplicationOpenOutcome::Deferred) {
+                deferred = true;
                 return nullptr;
             }
-            if (!capture && elsewhere)
-                PreferPowerSavingGpu();
-            if (!capture) {
-                const auto reason = elsewhere ? CapturePolicy::DuplicationFailure::Elsewhere : CapturePolicy::DuplicationFailure::Transient;
-                bar.capturePolicy_.OnDuplicationUnavailable(GetTickCount64(), reason, monitorId, captureGeneration);
-                Log(L"render: desktop duplication unavailable (0x%08X); Windows.Graphics.Capture, Atrium kept out of screenshots", static_cast<unsigned>(why));
-            }
+            if (outcome == DuplicationOpenOutcome::Stop)
+                return nullptr;
         }
-        if (!capture)
-            return SelectFallbackCapture(gpu, monitorId, stop);
-        if (!bar.ShowOwnWindowsToCapture(true)) {
-            stop = CaptureSyncStop();
-            return nullptr;
-        }
-        return capture;
+        return SelectFallbackCapture(gpu, monitorId, stop);
     }
 
     bool ProbeCaptureRecovery(const Gpu& gpu, bool needScreen, bool captureKeepsOwnOut, ULONGLONG tickMs, Bar::SessionEnd& stop)
@@ -332,7 +362,7 @@ struct BarRender {
                 bar.capturePolicy_.OnDuplicationUnavailable(tickMs, CapturePolicy::DuplicationFailure::Elsewhere, monitorId, captureGeneration);
             }
         }
-        if (bar.capturePolicy_.ShouldExitBlackoutWallpaper(blackOut, tickMs)) {
+        if (bar.capturePolicy_.ShouldExitBlackoutWallpaper(needScreen, blackOut, tickMs)) {
             Log(L"render: back to capturing the screen");
             stop = Bar::SessionEnd::Switch;
             return true;
@@ -361,7 +391,7 @@ struct BarRender {
         return true;
     }
 
-    bool RenderHiddenSessionStep(const Gpu& gpu, GlassRenderer& renderer, BackdropSource& capture, PanelGlassHost& panelHost, GenieRenderer& genieRenderer,
+    bool RenderHiddenSessionStep(const Gpu& gpu, GlassRenderer& renderer, BackdropSource* capture, PanelGlassHost& panelHost, GenieRenderer& genieRenderer,
                                  ID3D11Texture2D* frame, bool needScreen, LARGE_INTEGER t0, Bar::SessionEnd& stop)
     {
         bar.capturePolicy_.ResetBlackTimer();
@@ -373,19 +403,19 @@ struct BarRender {
         winrt::com_ptr<ID3D11Texture2D> hidden;
         hidden.copy_from(frame);
         if (freeze && !FreezeBackdrop(gpu, frozen, hidden)) {
-            if (needScreen)
-                capture.Release();
+            if (needScreen && capture)
+                capture->Release();
             stop = Bar::SessionEnd::Retry;
             return false;
         }
         ID3D11Texture2D* panelSource = hidden.get();
         if (!panelSource && panelHost.HasAnyVisibleScreenPanel(snap.panels) && !panelHost.BackupFrame())
-            panelSource = freeze ? frozen.get() : capture.Again();
+            panelSource = freeze ? frozen.get() : (capture ? capture->Again() : nullptr);
         const bool copiedBackup =
             !freeze && panelHost.KeepFrame(frame ? frame : panelSource, panelHost.HasVisibleGlassScreenPanelOnCaptureMonitor(snap.panels));
         const double p0 = ElapsedMs(t0);
         const PanelGlassHost::RenderResult pr =
-            panelHost.Render(snap.panels, snap.settings, snap.monitor, snap.scale, panelSource, tick, capture.KeepsOwnWindowsOut());
+            panelHost.Render(snap.panels, snap.settings, snap.monitor, snap.scale, panelSource, tick, capture ? capture->KeepsOwnWindowsOut() : true);
         panelsMoving = pr.moving;
         if (!snap.panels.empty())
             stats.panelsMs.push_back(ElapsedMs(t0) - p0);
@@ -395,8 +425,8 @@ struct BarRender {
             gpu.context->Flush();
             ++stats.flushes;
         }
-        if (needScreen)
-            capture.Release();
+        if (needScreen && capture)
+            capture->Release();
         if (pr.status != PanelGlassHost::StepResult::Ok) {
             stop = ToSessionEnd(pr.status);
             return false;
@@ -594,10 +624,61 @@ struct BarRender {
         return false;
     }
 
-    bool StepFrame(const Gpu& gpu, BackdropSource& capture, GlassRenderer& renderer, BarPainter& painter, PanelGlassHost& panelHost,
+    bool SyncPrimaryCaptureForDemand(const Gpu& gpu, std::unique_ptr<BackdropSource>& capture, PanelGlassHost& panelHost, bool needPrimaryScreen,
+                                     Bar::SessionEnd& stop)
+    {
+        if (capture && !needPrimaryScreen) {
+            duplicationRetryAtMs = 0;
+            duplicationRetryLogged = false;
+            if (!paused) {
+                capture->SetPaused(true);
+                paused = true;
+                missedFrame = true;
+            }
+            if (!capture->CanReplay()) {
+                if (!capture->KeepsOwnWindowsOut())
+                    panelHost.ReleaseBackupFrame();
+                capture.reset();
+                blackOut = false;
+                frozen = nullptr;
+                Log(L"render: screen capture paused (hidden)");
+            }
+            return true;
+        }
+        if (capture && needPrimaryScreen && paused) {
+            paused = false;
+            capture->SetPaused(false);
+            missedFrame = true;
+            return true;
+        }
+        if (!capture && !needPrimaryScreen) {
+            duplicationRetryAtMs = 0;
+            duplicationRetryLogged = false;
+            paused = true;
+            return true;
+        }
+        if (!capture && needPrimaryScreen && (duplicationRetryAtMs == 0 || GetTickCount64() >= duplicationRetryAtMs)) {
+            bool deferred = false;
+            capture = SelectInitialCapture(gpu, deferred, stop);
+            if (!capture) {
+                paused = true;
+                return deferred;
+            }
+            paused = false;
+            freeze = bar.debugCapturable_ && !capture->KeepsOwnWindowsOut();
+            if (!freeze)
+                frozen = nullptr;
+            panelHost.NoteOwnWindowsVisible(bar.OwnWindowsVisibleInCapture());
+            missedFrame = true;
+            Log(L"render: screen capture resumed");
+        }
+        return true;
+    }
+
+    bool StepFrame(const Gpu& gpu, std::unique_ptr<BackdropSource>& capture, GlassRenderer& renderer, BarPainter& painter, PanelGlassHost& panelHost,
                    GenieRenderer& genieRenderer, const HANDLE* handles, bool& pendingSnap, Bar::SessionEnd& stop)
     {
-        if (WaitNextRenderTick(renderer, capture, panelHost, handles, pendingSnap) == WAIT_OBJECT_0) {
+        if (WaitNextRenderTick(renderer, capture.get(), panelHost, handles, pendingSnap) == WAIT_OBJECT_0) {
             stop = Bar::SessionEnd::Exit;
             return false;
         }
@@ -610,27 +691,24 @@ struct BarRender {
             stop = Bar::SessionEnd::Switch; // selected display or its capture source changed
             return false;
         }
-        const bool needPrimaryScreen = snap.visible || panelHost.HasScreenPanelOnCaptureMonitor(snap.panels);
+        const bool needPrimaryScreen = NeedPrimaryScreen();
+        if (!SyncPrimaryCaptureForDemand(gpu, capture, panelHost, needPrimaryScreen, stop))
+            return false;
         const bool needAnyScreen = needPrimaryScreen || panelHost.HasAnyVisibleScreenPanel(snap.panels);
-        anyScreenPaused = !needAnyScreen;
-        if (paused != !needPrimaryScreen) {
-            paused = !needPrimaryScreen;
-            capture.SetPaused(paused);
-            missedFrame |= paused;
-            if (paused && !capture.KeepsOwnWindowsOut())
-                panelHost.ReleaseBackupFrame();
-        }
-        ID3D11Texture2D* frame = needPrimaryScreen ? capture.Acquire() : nullptr;
-        if (capture.Lost() || DeviceLost(gpu, L"acquire")) {
-            if (frame && needPrimaryScreen)
-                capture.Release();
+        anyScreenPaused = !needAnyScreen && duplicationRetryAtMs == 0;
+        if (!capture || !needPrimaryScreen)
+            return RenderHiddenSessionStep(gpu, renderer, nullptr, panelHost, genieRenderer, nullptr, false, t0, stop);
+        ID3D11Texture2D* frame = capture->Acquire();
+        if (capture->Lost() || DeviceLost(gpu, L"acquire")) {
+            if (frame)
+                capture->Release();
             stop = Bar::SessionEnd::Retry; // a new source (display mode change, secure desktop, WDDM reset)
             return false;
         }
-        if (ProbeCaptureRecovery(gpu, needPrimaryScreen, capture.KeepsOwnWindowsOut(), GetTickCount64(), stop))
+        if (ProbeCaptureRecovery(gpu, needPrimaryScreen, capture->KeepsOwnWindowsOut(), GetTickCount64(), stop))
             return false;
         if (!snap.visible)
-            return RenderHiddenSessionStep(gpu, renderer, capture, panelHost, genieRenderer, frame, needPrimaryScreen, t0, stop);
+            return RenderHiddenSessionStep(gpu, renderer, capture.get(), panelHost, genieRenderer, frame, needPrimaryScreen, t0, stop);
         if (wasHidden) {
             wasHidden = false;
             readyStalledSinceMs = 0;
@@ -638,10 +716,9 @@ struct BarRender {
         }
         renderer.Resize(snap.window.right - snap.window.left, snap.window.bottom - snap.window.top);
         bool freezeLost = false;
-        winrt::com_ptr<ID3D11Texture2D> source = AcquireBarBackdrop(gpu, renderer, capture, panelHost, frame, freezeLost);
+        winrt::com_ptr<ID3D11Texture2D> source = AcquireBarBackdrop(gpu, renderer, *capture, panelHost, frame, freezeLost);
         if (freezeLost) {
-            if (needPrimaryScreen)
-                capture.Release();
+            capture->Release();
             stop = Bar::SessionEnd::Retry;
             return false;
         }
@@ -652,7 +729,7 @@ struct BarRender {
             backdropAt = snap.window;
             missedFrame = false;
         }
-        if (!RenderPanelsAndCheckLost(gpu, capture, panelHost, frame, source, needPrimaryScreen, hadBackdrop, t0, stop))
+        if (!RenderPanelsAndCheckLost(gpu, *capture, panelHost, frame, source, needPrimaryScreen, hadBackdrop, t0, stop))
             return false;
         CopyLatestGenieScene();
         const double frameNowMs = ClockMs();
@@ -676,27 +753,31 @@ struct BarRender {
         remote = RemoteVisible();
         remoteBackdropMode = RemoteBackdropMode(snap.settings);
         Bar::SessionEnd stop = Bar::SessionEnd::Switch;
-        std::unique_ptr<BackdropSource> capture = SelectInitialCapture(gpu, stop);
-        if (!capture)
+        bool deferred = false;
+        std::unique_ptr<BackdropSource> capture = SelectInitialCapture(gpu, deferred, stop);
+        if (!capture && !deferred)
             return stop;
 
-        freeze = bar.debugCapturable_ && !capture->KeepsOwnWindowsOut();
+        paused = !capture;
+        if (!capture)
+            Log(L"render: starting hidden, waiting to open screen capture");
+        freeze = bar.debugCapturable_ && capture && !capture->KeepsOwnWindowsOut();
         GlassRenderer renderer(gpu, bar.visual_, snap.window.right - snap.window.left, snap.window.bottom - snap.window.top);
         BarPainter painter(renderer.D2D(), renderer.DWrite());
         PanelGlassHost panelHost(
-            gpu, captureMonitor, bar.wake_, bar.frame_, remote, bar.debugCapturable_, capture->KeepsOwnWindowsOut(),
+            gpu, captureMonitor, bar.wake_, bar.frame_, remote, bar.debugCapturable_, bar.OwnWindowsVisibleInCapture(),
             [this](const Gpu& g, HWND hwnd, int width, int height, bool desktop) { return bar.TryCreatePanelGlass(g, hwnd, width, height, desktop); },
             [this](bool visible) { return bar.ShowOwnWindowsToCapture(visible); });
         GenieRenderer genieRenderer(gpu);
         Log(L"render: started on %s, window %ldx%ld", gpu.adapterName.c_str(), snap.window.right - snap.window.left, snap.window.bottom - snap.window.top);
 
         HANDLE handles[] = {bar.quit_, bar.wake_, bar.frame_};
-        bool pendingSnap = !snap.visible;
-        while (StepFrame(gpu, *capture, renderer, painter, panelHost, genieRenderer, handles, pendingSnap, stop)) {}
+        bool pendingSnap = !snap.visible || duplicationRetryAtMs != 0;
+        while (StepFrame(gpu, capture, renderer, painter, panelHost, genieRenderer, handles, pendingSnap, stop)) {}
         return stop;
     }
 
-    DWORD WaitNextRenderTick(const GlassRenderer& renderer, const BackdropSource& capture, const PanelGlassHost& panelHost, const HANDLE* handles,
+    DWORD WaitNextRenderTick(const GlassRenderer& renderer, const BackdropSource* capture, const PanelGlassHost& panelHost, const HANDLE* handles,
                              bool& pendingSnap)
     {
         const DWORD hc = 3 - DWORD(anyScreenPaused);
@@ -724,12 +805,18 @@ struct BarRender {
             GetLocalTime(&t);
             idle = DWORD(1000 - t.wMilliseconds) + 16;
         }
-        const bool pollPrimary = !paused && capture.RequiresPolling() && (snap.visible || panelHost.HasVisibleGlassScreenPanelOnCaptureMonitor(snap.panels));
+        const bool primaryPolling = capture && !paused && capture->RequiresPolling();
+        const bool pollPrimary = primaryPolling && (snap.visible || panelHost.HasVisibleGlassScreenPanelOnCaptureMonitor(snap.panels));
         const bool pollCapture = pollPrimary || panelHost.AnyCaptureRequiresPolling();
         if (!anyScreenPaused && pollCapture)
             idle = std::min<DWORD>(idle, 16);
-        else if (!anyScreenPaused && !paused && capture.RequiresPolling())
+        else if (!anyScreenPaused && primaryPolling)
             idle = std::min<DWORD>(idle, 250);
+        if (!capture && !anyScreenPaused && duplicationRetryAtMs != 0) {
+            const ULONGLONG now = GetTickCount64();
+            const DWORD retryWait = now >= duplicationRetryAtMs ? 1 : static_cast<DWORD>(std::min<ULONGLONG>(duplicationRetryAtMs - now, 1000));
+            idle = std::min<DWORD>(idle, retryWait);
+        }
         if (panelHost.InkDue())
             idle = std::min<DWORD>(idle, 250);
         const bool readback = renderer.ReadbackPending() || panelHost.AnyReadbackPending();
@@ -761,6 +848,8 @@ struct BarRender {
     RECT backdropAt{};
     bool missedFrame = false;
     bool panelsMoving = false, barOwed = false, paused = false, anyScreenPaused = false, wasHidden = false;
+    ULONGLONG duplicationRetryAtMs = 0;
+    bool duplicationRetryLogged = false;
     bool genieActive = false;
     bool barHadGenie = false;
     GenieSceneSnapshot genieSnap;

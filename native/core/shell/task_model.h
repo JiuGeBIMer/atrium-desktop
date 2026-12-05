@@ -201,7 +201,9 @@ struct TaskIconSource {
 
 class TaskIconWorker {
 public:
-    TaskIconWorker(HWND ui, UINT readyMsg);
+    using IconLoaderFn = std::function<bool(const TaskIconSource& source, int sizePx, IconImage& out, bool& hostOnly)>;
+
+    TaskIconWorker(HWND ui, UINT readyMsg, IconLoaderFn loader = {});
     ~TaskIconWorker();
     TaskIconWorker(const TaskIconWorker&) = delete;
     TaskIconWorker& operator=(const TaskIconWorker&) = delete;

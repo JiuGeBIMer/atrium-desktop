@@ -494,19 +494,24 @@ void Bar::BuildLayoutScene(const RelayoutTarget& target, const LayoutMetrics& m)
 
 void Bar::ApplyLayout(const RelayoutTarget& target, const LayoutMetrics& m)
 {
-    // The window only changes when the bar's size does (not on every drag move).
-    const bool shown = visible_ && !slidOut_;
-    if (!dragging_ || !EqualRect(&m.win, &applied_) || shown != appliedVisible_)
-        PlaceWindows(m.win, shown);
+    const bool settleBeforeShow = !appliedVisible_ && visible_ && !slidOut_;
     window_ = m.win;
     monitor_ = target.mi.rcMonitor;
     hmonitor_ = target.mon;
-    UpdateAppBar(target.mon, target.mi.rcMonitor, m.reserve);
     scale_ = target.scale;
     insetX_ = m.insetX;
     insetTop_ = m.insetTop;
     rise_ = m.rise;
     radius_ = m.radius;
+    if (settleBeforeShow) {
+        // Settle fullscreen/game auto-hide before showing any window or publishing the first render snapshot.
+        UpdateCover();
+    }
+    // The window only changes when the bar's size does (not on every drag move).
+    const bool shown = visible_ && !slidOut_;
+    if (!dragging_ || !EqualRect(&m.win, &applied_) || shown != appliedVisible_)
+        PlaceWindows(m.win, shown);
+    UpdateAppBar(target.mon, target.mi.rcMonitor, m.reserve);
     SetRegion(regionExtended_);
     UpdateTooltips();
     Publish();

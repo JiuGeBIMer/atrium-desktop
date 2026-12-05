@@ -10,6 +10,7 @@
 #include "shell/task_rules.h"
 
 #include "log.h"
+#include "win32_path.h"
 
 #include <windows.h>
 #include <objbase.h>
@@ -38,6 +39,33 @@ bool Same(const TaskItem& a, const TaskItem& b)
 {
     return a.key == b.key && a.name == b.name && a.pinned == b.pinned && a.pinIndex == b.pinIndex && a.windows == b.windows && a.active == b.active &&
            a.attention == b.attention && a.badge == b.badge && a.iconVersion == b.iconVersion;
+}
+
+bool InfoNeedsReidentify(const detail::TaskWinInfo& wi) { return NeedsTaskReidentify(!wi.aumid.empty(), !wi.exePath.empty()); }
+
+void MergeTaskWinInfo(detail::TaskWinInfo& dst, detail::TaskWinInfo&& next, HWND h)
+{
+    if (dst.aumid.empty() && !next.aumid.empty())
+        dst.aumid = std::move(next.aumid);
+    if (dst.exePath.empty() && !next.exePath.empty())
+        dst.exePath = std::move(next.exePath);
+    if (dst.relaunchCommand.empty() && !next.relaunchCommand.empty())
+        dst.relaunchCommand = std::move(next.relaunchCommand);
+    if (dst.relaunchIcon.empty() && !next.relaunchIcon.empty())
+        dst.relaunchIcon = std::move(next.relaunchIcon);
+    if (dst.relaunchName.empty() && !next.relaunchName.empty())
+        dst.relaunchName = std::move(next.relaunchName);
+    if (dst.launcher.empty() && !next.launcher.empty())
+        dst.launcher = std::move(next.launcher);
+    if (!dst.created && next.created)
+        dst.created = next.created;
+    dst.webApp = dst.webApp || next.webApp;
+    if (!dst.aumid.empty())
+        dst.key = Lower(dst.aumid);
+    else if (!dst.exePath.empty())
+        dst.key = Lower(dst.exePath);
+    else
+        dst.key = detail::TaskHwndKey(h);
 }
 
 } // namespace
@@ -91,6 +119,8 @@ TaskModel::Impl::~Impl()
         KillTimer(ui, kRestoreTimerId);
     if (closeTimerArmed)
         KillTimer(ui, kCloseFallbackTimerId);
+    if (reidentifyTimerArmed)
+        KillTimer(ui, kReidentifyTimerId);
     fallback.reset();
     iconWorker.reset();
     if (comOwned)
@@ -173,6 +203,13 @@ bool TaskModel::Impl::HandleMessage(UINT msg, WPARAM wp, LPARAM lp)
     }
     if (msg == WM_TIMER && wp == kCloseFallbackTimerId) {
         ProcessPendingCloses();
+        return true;
+    }
+    if (msg == WM_TIMER && wp == kReidentifyTimerId) {
+        KillTimer(ui, kReidentifyTimerId);
+        reidentifyTimerArmed = false;
+        dirty = true;
+        Tick();
         return true;
     }
     if (shellHookMsg && msg == shellHookMsg) {
@@ -258,6 +295,7 @@ void TaskModel::Impl::Rescan()
     EnumWindows(&Impl::CollectWindow, reinterpret_cast<LPARAM>(&all));
     scan.clear();
     std::unordered_set<HWND> seen;
+    const ULONGLONG nowMs = GetTickCount64();
     int z = 0;
     for (HWND h : all) {
         ++z;
@@ -267,12 +305,37 @@ void TaskModel::Impl::Rescan()
         if (!detail::IsTaskAppWindow(h, pid, cls, ARRAYSIZE(cls), title))
             continue;
         auto it = infos.find(h);
-        if (it == infos.end() || it->second.pid != pid)
+        if (it == infos.end() || it->second.pid != pid) {
             it = infos.insert_or_assign(h, detail::ComputeTaskWinInfo(h, pid, cls)).first;
+            if (InfoNeedsReidentify(it->second))
+                reidentify[h].ScheduleInitial(nowMs);
+            else
+                reidentify.erase(h);
+        } else if (auto rt = reidentify.find(h); rt != reidentify.end() && rt->second.Due(nowMs)) {
+            MergeTaskWinInfo(it->second, detail::ComputeTaskWinInfo(h, pid, cls), h);
+            if (!InfoNeedsReidentify(it->second))
+                reidentify.erase(rt);
+            else
+                rt->second.RecordRetryFailure(nowMs);
+        }
         seen.insert(h);
         scan.push_back(TaskScanRec{h, z, std::move(title), it->second});
     }
     std::erase_if(infos, [&](const auto& kv) { return !seen.contains(kv.first); });
+    std::erase_if(reidentify, [&](const auto& kv) { return !seen.contains(kv.first); });
+    ULONGLONG earliestRetryMs = 0;
+    for (const auto& entry : reidentify) {
+        const TaskReidentifyPolicy& state = entry.second;
+        if (!state.exhausted && (!earliestRetryMs || state.nextRetryMs < earliestRetryMs))
+            earliestRetryMs = state.nextRetryMs;
+    }
+    if (earliestRetryMs && ui) {
+        const UINT delay = earliestRetryMs <= nowMs ? 16 : static_cast<UINT>(std::min<ULONGLONG>(earliestRetryMs - nowMs, 60000));
+        reidentifyTimerArmed = SetTimer(ui, kReidentifyTimerId, delay, nullptr) != 0;
+    } else if (reidentifyTimerArmed) {
+        KillTimer(ui, kReidentifyTimerId);
+        reidentifyTimerArmed = false;
+    }
     std::erase_if(lastActive, [](const auto& kv) { return !IsWindow(kv.first); });
     std::erase_if(attention, [](HWND h) { return !IsWindow(h); });
     // Foreground changes normally arrive as events; this covers a missed one.
@@ -326,8 +389,7 @@ void TaskModel::Impl::ApplyHiddenAttention(std::vector<TaskItem>& out, const std
             continue;
         DWORD pid = 0;
         GetWindowThreadProcessId(h, &pid);
-        winrt::handle proc(pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr);
-        const std::wstring exe = proc ? detail::TaskProcessImagePath(proc.get()) : std::wstring();
+        const std::wstring exe = BestEffortProcessImagePath(pid);
         if (exe.empty())
             continue;
         for (TaskItem& t : out)
@@ -532,6 +594,10 @@ bool TaskModel::Impl::Rebuild()
     RetainHiddenProcessTargets(newMeta);
 
     std::vector<TaskItem> result = AssembleOrderedItems(out, at, running, firstSeen, pinCount);
+    for (const auto& [key, nextMeta] : newMeta) {
+        if (const auto prev = meta.find(key); prev != meta.end() && prev->second.source.Signature() != nextMeta.source.Signature())
+            ++iconVersion[key];
+    }
     FinalizeItemMetadata(result, newMeta, firstTitle);
     meta = std::move(newMeta);
     return CommitRebuildResult(std::move(result));

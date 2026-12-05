@@ -60,4 +60,40 @@ TEST(Win32PathTest, ParentDirectoryPath)
     EXPECT_TRUE(ParentDirectoryPath(L"relative.exe").empty()) << "ParentDirectoryPath returns empty for relative filename without slash";
 }
 
+TEST(Win32PathTest, TranslateNtDevicePath)
+{
+    const std::vector<atrium::DosDeviceDrive> drives = {
+        {L"\\Device\\HarddiskVolume10", L'D'},
+        {L"\\Device\\HarddiskVolume1", L'C'},
+    };
+    EXPECT_EQ(atrium::TranslateNtDevicePath(L"\\Device\\HarddiskVolume10\\Game\\Endfield.exe", drives), L"D:\\Game\\Endfield.exe")
+        << "matches longest NT device prefix on component boundary and preserves casing";
+    EXPECT_EQ(atrium::TranslateNtDevicePath(L"\\Device\\HarddiskVolume1\\Windows\\explorer.exe", drives), L"C:\\Windows\\explorer.exe")
+        << "maps single-digit HarddiskVolume1 cleanly";
+    EXPECT_EQ(atrium::TranslateNtDevicePath(L"\\device\\harddiskvolume1\\Mixed\\Case.EXE", drives), L"C:\\Mixed\\Case.EXE")
+        << "matches NT prefix case-insensitively while preserving remainder casing";
+    EXPECT_TRUE(atrium::TranslateNtDevicePath(L"\\Device\\HarddiskVolume100\\App.exe", drives).empty())
+        << "does not partially match HarddiskVolume10 against HarddiskVolume100";
+    EXPECT_EQ(atrium::TranslateNtDevicePath(L"\\Device\\Mup\\server\\share\\App.exe", drives), L"\\\\server\\share\\App.exe")
+        << "translates MUP NT path to UNC path";
+    EXPECT_EQ(atrium::TranslateNtDevicePath(L"\\??\\C:\\Games\\Endfield.exe", drives), L"C:\\Games\\Endfield.exe")
+        << "translates DOS global device drive path cleanly";
+    EXPECT_EQ(atrium::TranslateNtDevicePath(L"\\??\\UNC\\server\\share\\Game.exe", drives), L"\\\\server\\share\\Game.exe")
+        << R"(translates \??\UNC\ path to absolute UNC path)";
+    EXPECT_TRUE(atrium::TranslateNtDevicePath(L"\\??\\Volume{00000000-0000-0000-0000-000000000000}\\Game.exe", drives).empty())
+        << R"(rejects unrepresentable \??\Volume{...} path)";
+    EXPECT_TRUE(atrium::TranslateNtDevicePath(L"\\Device\\Mup\\;LanmanRedirector\\;Z:0\\server\\share\\App.exe", drives).empty())
+        << "rejects unmappable MUP redirector-prefixed path";
+    EXPECT_TRUE(atrium::TranslateNtDevicePath(L"\\Device\\UnknownVolume9\\app.exe", drives).empty()) << "returns empty for unmappable NT volume";
+}
+
+TEST(Win32PathTest, ProcessImagePathFromSystemPidMatchesModulePath)
+{
+    const std::wstring self = atrium::ModulePath();
+    ASSERT_FALSE(self.empty());
+    EXPECT_EQ(FoldCase(atrium::ProcessImagePathFromSystemPid(GetCurrentProcessId())), FoldCase(self))
+        << "SystemProcessIdInformation translates current PID path to matching DOS ModulePath";
+    EXPECT_TRUE(atrium::ProcessImagePathFromSystemPid(0).empty()) << "PID 0 yields empty path";
+}
+
 } // namespace

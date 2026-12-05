@@ -7,6 +7,10 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -466,6 +470,106 @@ TEST(ShellTaskbarTest, EnforceSettleAndTrayPidChurnBackoff)
     EXPECT_FALSE(yield.OnExplorerFirst(10000, newlyYielded)) << "yields while Explorer crash-loop cooldown is active";
     EXPECT_TRUE(yield.OnShellPid(103, false, false, 45000)) << "resumes cleanly once PID stayed stable >= 30 s";
     EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
+}
+
+TEST(ShellTaskbarTest, TaskReidentifyPolicyBoundedBackoff)
+{
+    EXPECT_TRUE(atrium::NeedsTaskReidentify(false, false)) << "window missing both aumid and exe needs re-identification";
+    EXPECT_FALSE(atrium::NeedsTaskReidentify(true, false)) << "window with AUMID is already identified";
+    EXPECT_FALSE(atrium::NeedsTaskReidentify(false, true)) << "window with exe path is already identified";
+
+    atrium::TaskReidentifyPolicy policy;
+    policy.ScheduleInitial(1000);
+    EXPECT_EQ(policy.retries, 0);
+    EXPECT_FALSE(policy.exhausted);
+    EXPECT_FALSE(policy.Due(1249)) << "first retry waits 250 ms";
+    EXPECT_TRUE(policy.Due(1250)) << "first retry due at +250 ms";
+
+    const std::array<ULONGLONG, 4> expectedNextDeltas = {500, 1000, 2000, 4000};
+    ULONGLONG now = 1250;
+    for (size_t i = 0; i < expectedNextDeltas.size(); ++i) {
+        ASSERT_TRUE(policy.Due(now));
+        policy.RecordRetryFailure(now);
+        EXPECT_FALSE(policy.exhausted);
+        EXPECT_EQ(policy.retries, static_cast<int>(i + 1));
+        EXPECT_FALSE(policy.Due(now + expectedNextDeltas[i] - 1));
+        now += expectedNextDeltas[i];
+        EXPECT_TRUE(policy.Due(now));
+    }
+
+    policy.RecordRetryFailure(now);
+    EXPECT_EQ(policy.retries, atrium::TaskReidentifyPolicy::kMaxRetries);
+    EXPECT_TRUE(policy.exhausted) << "exhausts cleanly after 5 failed retries";
+    EXPECT_FALSE(policy.Due(now + 100000)) << "stops retrying once exhausted";
+}
+
+TEST(ShellTaskbarTest, IconWorkerRetainsImprovedSourceWhileInFlight)
+{
+    std::mutex mu;
+    std::condition_variable cv;
+    bool job1Started = false;
+    bool releaseJob1 = false;
+    bool job2Finished = false;
+    std::vector<std::wstring> seenExes;
+
+    {
+        atrium::detail::TaskIconWorker worker(nullptr, 0, [&](const atrium::detail::TaskIconSource& src, int sizePx, atrium::IconImage& out, bool&) {
+            std::unique_lock lk(mu);
+            seenExes.push_back(src.exePath);
+            if (src.exePath.empty()) {
+                job1Started = true;
+                cv.notify_all();
+                cv.wait(lk, [&] { return releaseJob1; });
+                return false;
+            }
+            out = atrium::IconImage::FromBgra(sizePx, sizePx, std::vector<uint8_t>(static_cast<size_t>(sizePx) * static_cast<size_t>(sizePx) * 4, 0xFF));
+            job2Finished = true;
+            cv.notify_all();
+            return true;
+        });
+
+        worker.SyncLiveKeys({L"game-key"});
+        atrium::detail::TaskIconSource initial;
+        initial.hwnds = {reinterpret_cast<HWND>(0x1234)};
+        EXPECT_TRUE(worker.GetOrRequest(L"game-key", 32, initial).Empty());
+
+        {
+            std::unique_lock lk(mu);
+            ASSERT_TRUE(cv.wait_for(lk, std::chrono::seconds(5), [&] { return job1Started; }));
+        }
+
+        atrium::detail::TaskIconSource improved = initial;
+        improved.exePath = L"C:\\Games\\Endfield.exe";
+        EXPECT_TRUE(worker.GetOrRequest(L"game-key", 32, improved).Empty());
+
+        {
+            std::lock_guard lk(mu);
+            releaseJob1 = true;
+        }
+        cv.notify_all();
+
+        {
+            std::unique_lock lk(mu);
+            ASSERT_TRUE(cv.wait_for(lk, std::chrono::seconds(5), [&] { return job2Finished; }));
+        }
+
+        std::vector<std::wstring> doneIcons;
+        std::vector<std::pair<std::wstring, std::wstring>> doneNames;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            worker.TakeReady(doneIcons, doneNames);
+            if (!doneIcons.empty())
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_EQ(doneIcons.size(), 1U);
+        EXPECT_EQ(doneIcons[0], L"game-key");
+        EXPECT_EQ(worker.GetOrRequest(L"game-key", 32, improved).width, 32);
+    }
+
+    ASSERT_EQ(seenExes.size(), 2U);
+    EXPECT_TRUE(seenExes[0].empty());
+    EXPECT_EQ(seenExes[1], L"C:\\Games\\Endfield.exe");
 }
 
 } // namespace

@@ -5,9 +5,11 @@
 #include <appmodel.h>
 
 #include <algorithm>
+#include <cwchar>
 #include <cwctype>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace atrium {
 
@@ -294,6 +296,150 @@ inline std::wstring ExtractPackageFamilyName(std::wstring_view aumidOrWindowsApp
             return std::wstring(prefix);
     }
     return {};
+}
+
+struct DosDeviceDrive {
+    std::wstring ntPrefix;
+    wchar_t driveLetter = 0;
+};
+
+inline std::vector<DosDeviceDrive> BuildDosDeviceDriveMap()
+{
+    std::vector<DosDeviceDrive> drives;
+    const DWORD needed = GetLogicalDriveStringsW(0, nullptr);
+    if (needed == 0)
+        return drives;
+    std::wstring roots(needed + 1, L'\0');
+    const DWORD len = GetLogicalDriveStringsW(DWORD(roots.size()), roots.data());
+    if (len == 0 || len >= roots.size())
+        return drives;
+    for (const wchar_t* p = roots.c_str(); *p; p += std::wcslen(p) + 1) {
+        if (std::wcslen(p) < 2 || p[1] != L':')
+            continue;
+        wchar_t devName[3] = {p[0], L':', L'\0'};
+        std::wstring target(MAX_PATH, L'\0');
+        for (;;) {
+            const DWORD n = QueryDosDeviceW(devName, target.data(), DWORD(target.size()));
+            if (n > 0) {
+                target.resize(std::wcslen(target.c_str()));
+                while (!target.empty() && target.back() == L'\\')
+                    target.pop_back();
+                if (!target.empty())
+                    drives.push_back({std::move(target), p[0]});
+                break;
+            }
+            if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || target.size() >= 32768)
+                break;
+            target.resize(target.size() * 2);
+        }
+    }
+    std::ranges::sort(drives, [](const DosDeviceDrive& a, const DosDeviceDrive& b) { return a.ntPrefix.size() > b.ntPrefix.size(); });
+    return drives;
+}
+
+inline bool StartsWithCaseInsensitive(std::wstring_view s, std::wstring_view prefix)
+{
+    return s.size() >= prefix.size() && FoldCase(std::wstring(s.substr(0, prefix.size()))) == FoldCase(std::wstring(prefix));
+}
+
+inline std::wstring TranslateNtDevicePath(std::wstring_view ntPath, const std::vector<DosDeviceDrive>& drives)
+{
+    if (ntPath.empty())
+        return {};
+    constexpr std::wstring_view kDosGlobalPrefix = L"\\??\\";
+    if (ntPath.starts_with(kDosGlobalPrefix)) {
+        const std::wstring_view rest = ntPath.substr(kDosGlobalPrefix.size());
+        constexpr std::wstring_view kUncPrefix = L"UNC\\";
+        if (rest.size() > kUncPrefix.size() && StartsWithCaseInsensitive(rest, kUncPrefix))
+            return L"\\\\" + std::wstring(rest.substr(kUncPrefix.size()));
+        if (rest.size() >= 3 && ((rest[0] >= L'A' && rest[0] <= L'Z') || (rest[0] >= L'a' && rest[0] <= L'z')) && rest[1] == L':' && rest[2] == L'\\')
+            return std::wstring(rest);
+        return {};
+    }
+    for (const DosDeviceDrive& d : drives) {
+        if (!StartsWithCaseInsensitive(ntPath, d.ntPrefix))
+            continue;
+        if (ntPath.size() > d.ntPrefix.size() && ntPath[d.ntPrefix.size()] != L'\\')
+            continue;
+        std::wstring out;
+        out.reserve(2 + ntPath.size() - d.ntPrefix.size() + 1);
+        out.push_back(d.driveLetter);
+        out.push_back(L':');
+        if (ntPath.size() == d.ntPrefix.size())
+            out.push_back(L'\\');
+        else
+            out.append(ntPath.substr(d.ntPrefix.size()));
+        return out;
+    }
+    constexpr std::wstring_view kMupPrefix = L"\\Device\\Mup\\";
+    if (ntPath.size() > kMupPrefix.size() && StartsWithCaseInsensitive(ntPath, kMupPrefix)) {
+        const std::wstring_view rest = ntPath.substr(kMupPrefix.size());
+        if (!rest.empty() && rest[0] != L';')
+            return L"\\\\" + std::wstring(rest);
+    }
+    return {};
+}
+
+// Queries ntdll!NtQuerySystemInformation(SystemProcessIdInformation = 88) without opening the target process,
+// so protected/anti-cheat PIDs (where OpenProcess returns ERROR_ACCESS_DENIED) still yield their image path.
+inline std::wstring ProcessImagePathFromSystemPid(DWORD pid)
+{
+    if (!pid)
+        return {};
+    struct NtUnicodeString {
+        USHORT length;
+        USHORT maximumLength;
+        PWSTR buffer;
+    };
+    struct NtSystemProcessIdInfo {
+        HANDLE processId;
+        NtUnicodeString imageName;
+    };
+    using NtQuerySystemInfoFn = LONG(NTAPI*)(ULONG, PVOID, ULONG, PULONG);
+    static const auto kNtQuery = reinterpret_cast<NtQuerySystemInfoFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation"));
+    if (!kNtQuery)
+        return {};
+
+    constexpr ULONG kSystemProcessIdInformation = 88;
+    constexpr LONG kStatusInfoLengthMismatch = static_cast<LONG>(0xC0000004L);
+    std::vector<wchar_t> buffer(512, L'\0');
+    for (;;) {
+        NtSystemProcessIdInfo info{};
+        info.processId = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(pid));
+        const size_t maxBytes = (std::min)(buffer.size() * sizeof(wchar_t), size_t(0xFFFE));
+        info.imageName.length = 0;
+        info.imageName.maximumLength = static_cast<USHORT>(maxBytes);
+        info.imageName.buffer = buffer.data();
+
+        const LONG status = kNtQuery(kSystemProcessIdInformation, &info, sizeof(info), nullptr);
+        if (status == kStatusInfoLengthMismatch) {
+            const size_t needChars = static_cast<size_t>(info.imageName.maximumLength) / sizeof(wchar_t) + 1;
+            const size_t nextSize = (std::max)(buffer.size() * 2, needChars);
+            if (buffer.size() >= 32768 || nextSize > 32768) {
+                if (buffer.size() >= 32768)
+                    return {};
+                buffer.assign(32768, L'\0');
+            } else {
+                buffer.assign(nextSize, L'\0');
+            }
+            continue;
+        }
+        if (status < 0 || !info.imageName.buffer || info.imageName.length == 0)
+            return {};
+        const size_t safeBytes = (std::min)(static_cast<size_t>(info.imageName.length), buffer.size() * sizeof(wchar_t));
+        const std::wstring_view raw(info.imageName.buffer, safeBytes / sizeof(wchar_t));
+        if (raw.size() >= 3 && raw[1] == L':' && raw[2] == L'\\')
+            return std::wstring(raw);
+        return TranslateNtDevicePath(raw, BuildDosDeviceDriveMap());
+    }
+}
+
+inline std::wstring BestEffortProcessImagePath(DWORD pid)
+{
+    std::wstring path = ProcessImagePath(pid);
+    if (path.empty())
+        path = ProcessImagePathFromSystemPid(pid);
+    return path;
 }
 
 } // namespace atrium

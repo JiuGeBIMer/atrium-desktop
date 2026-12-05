@@ -1,5 +1,7 @@
 #include "shell/games.h"
 
+#include "win32_path.h"
+
 #include <shellapi.h>
 
 #include <algorithm>
@@ -142,18 +144,7 @@ bool IsGamePath(const std::wstring& path)
     return std::ranges::any_of(g_known, matches) || std::ranges::any_of(g_user, matches);
 }
 
-std::wstring ProgramOf(DWORD pid)
-{
-    std::wstring path;
-    if (HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
-        wchar_t buffer[MAX_PATH * 2] = {};
-        DWORD size = MAX_PATH * 2;
-        if (QueryFullProcessImageNameW(process, 0, buffer, &size))
-            path = Fold(buffer);
-        CloseHandle(process);
-    }
-    return path;
-}
+std::wstring ProgramOf(DWORD pid) { return Fold(BestEffortProcessImagePath(pid)); }
 
 bool Exclusive()
 {
@@ -221,14 +212,7 @@ std::wstring GameListEntry(HWND window)
     DWORD pid = 0;
     if (!window || !GetWindowThreadProcessId(window, &pid) || pid == GetCurrentProcessId() || !IsGameWindow(window))
         return {};
-    std::wstring raw;
-    if (HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
-        wchar_t buffer[MAX_PATH * 2] = {};
-        DWORD size = MAX_PATH * 2;
-        if (QueryFullProcessImageNameW(process, 0, buffer, &size))
-            raw = buffer;
-        CloseHandle(process);
-    }
+    std::wstring raw = BestEffortProcessImagePath(pid);
     const std::wstring path = Fold(raw); // same length: positions in it are positions in raw
     if (path.empty())
         return {};

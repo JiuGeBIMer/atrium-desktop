@@ -703,4 +703,39 @@ inline std::string SelectPackagedAppIdFromManifest(std::string_view xml, std::st
     return bestAny;
 }
 
+// Bounded exponential backoff for re-identifying live top-level windows whose
+// initial process/app-id lookup returned empty (startup race / transient block).
+struct TaskReidentifyPolicy {
+    static constexpr int kMaxRetries = 5;
+    static constexpr std::array<ULONGLONG, kMaxRetries> kBackoffMs = {250, 500, 1000, 2000, 4000};
+
+    int retries = 0;
+    ULONGLONG nextRetryMs = 0;
+    bool exhausted = false;
+
+    void ScheduleInitial(ULONGLONG nowMs)
+    {
+        retries = 0;
+        nextRetryMs = nowMs + kBackoffMs[0];
+        exhausted = false;
+    }
+
+    bool Due(ULONGLONG nowMs) const { return !exhausted && retries < kMaxRetries && nowMs >= nextRetryMs; }
+
+    void RecordRetryFailure(ULONGLONG nowMs)
+    {
+        if (exhausted || retries >= kMaxRetries) {
+            exhausted = true;
+            return;
+        }
+        ++retries;
+        if (retries >= kMaxRetries)
+            exhausted = true;
+        else
+            nextRetryMs = nowMs + kBackoffMs[static_cast<size_t>(retries)];
+    }
+};
+
+inline bool NeedsTaskReidentify(bool hasAumid, bool hasExePath) { return !hasAumid && !hasExePath; }
+
 } // namespace atrium

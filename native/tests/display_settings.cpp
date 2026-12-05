@@ -662,7 +662,7 @@ TEST(DisplaySettingsTest, NotificationQuietState)
             const bool opt = (mask & 4) != 0;
             const bool game = (mask & 8) != 0;
             const bool allowFs = !fs || (opt && !game);
-            const bool expected = (s == QUNS_QUIET_TIME && ours) || ((s == QUNS_ACCEPTS_NOTIFICATIONS || s == QUNS_APP || s == QUNS_BUSY) && allowFs);
+            const bool expected = ((s == QUNS_QUIET_TIME && ours) || s == QUNS_ACCEPTS_NOTIFICATIONS || s == QUNS_APP || s == QUNS_BUSY) && allowFs;
             EXPECT_EQ(notification::AcceptsNotificationPopup(s, ours, fs, opt, game), expected) << "notification quiet-state decision matches rule";
         }
     }

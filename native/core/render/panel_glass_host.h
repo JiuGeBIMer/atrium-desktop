@@ -80,6 +80,7 @@ public:
     bool AnyOwed() const;
     bool AnyCaptureRequiresPolling() const;
     bool AnyReadbackPending() const;
+    void NoteOwnWindowsVisible(bool visible) { mayShowInCapture_ = visible; }
 
     RenderResult Render(const std::vector<GlassPanel>& panels, const Settings& settings, RECT monitorRect, float barScale, ID3D11Texture2D* source,
                         uint64_t tick, bool barKeepsOwnWindowsOut);

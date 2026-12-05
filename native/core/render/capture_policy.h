@@ -137,7 +137,8 @@ public:
         monitorFailureBackoffMs_ = std::min<uint64_t>(monitorFailureBackoffMs_ * 2, kMaxRetryBackoffMs);
     }
 
-    bool ShouldExitBlackoutWallpaper(bool blackOut, uint64_t nowMs) const { return blackOut && nowMs >= wallpaperUntil_; }
+    bool ShouldExitBlackoutWallpaper(bool needScreen, bool blackOut, uint64_t nowMs) const { return needScreen && blackOut && nowMs >= wallpaperUntil_; }
+    bool ShouldExitBlackoutWallpaper(bool blackOut, uint64_t nowMs) const { return ShouldExitBlackoutWallpaper(true, blackOut, nowMs); }
 
     // Keep the GDI ScreenLitAbove() sample gated behind the 1500 ms dark-backdrop timer.
     bool PollBlackBackdrop(bool eligible, float brightestLuma, uint64_t nowMs)
