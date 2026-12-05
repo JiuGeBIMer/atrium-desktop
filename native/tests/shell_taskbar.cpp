@@ -1,7 +1,9 @@
 #include "shell/games.h"
 #include "shell/shell_taskbar.h"
+#include "shell/system_chrome.h"
 #include "shell/task_model.h"
 #include "shell/task_rules.h"
+#include "shell/tray_host.h"
 
 #include <gtest/gtest.h>
 
@@ -428,6 +430,42 @@ TEST(ShellTaskbarTest, PackagedManifestSelection)
         << "shell_taskbar SelectPackagedAppIdFromManifest check failed";
     EXPECT_EQ(atrium::SelectPackagedAppIdFromManifest(allHiddenXml, "app\\Missing.exe"), "OtherHidden")
         << "shell_taskbar SelectPackagedAppIdFromManifest check failed";
+}
+
+TEST(ShellTaskbarTest, EnforceSettleAndTrayPidChurnBackoff)
+{
+    atrium::ShellEnforcePolicy enforce;
+    constexpr uintptr_t kTray1 = 0x101, kTray2 = 0x202;
+    EXPECT_FALSE(enforce.CanEnforce(1000, 0)) << "missing Shell_TrayWnd cannot enforce";
+    EXPECT_FALSE(enforce.CanEnforce(1000, kTray1)) << "brand new Shell_TrayWnd waits 3 s settle guard";
+    EXPECT_FALSE(enforce.CanEnforce(3999, kTray1)) << "still settling before 3000 ms";
+    EXPECT_TRUE(enforce.CanEnforce(4000, kTray1)) << "allowed once settled";
+
+    EXPECT_EQ(enforce.RecordAutoHideApply(true, 4000), 0ULL) << "first verified apply succeeds without backoff";
+    EXPECT_EQ(enforce.RecordAutoHideApply(true, 8000), 6000ULL) << "repeated re-apply within 15 s backs off 6 s";
+    EXPECT_FALSE(enforce.CanEnforce(13999, kTray1)) << "respects 6 s backoff";
+    EXPECT_TRUE(enforce.CanEnforce(14000, kTray1)) << "allows retry after 6 s backoff";
+    EXPECT_EQ(enforce.RecordAutoHideApply(false, 14000), 12000ULL) << "second failure escalates to 12 s";
+
+    enforce.OnShellRestart(20000, kTray2);
+    EXPECT_FALSE(enforce.CanEnforce(22999, kTray2)) << "OnShellRestart arms 3 s settle guard on new tray";
+    EXPECT_TRUE(enforce.InSettlePeriod(22999, kTray2)) << "InSettlePeriod guards OnShow hook during Explorer startup settle period";
+    EXPECT_FALSE(enforce.InSettlePeriod(23000, kTray2)) << "InSettlePeriod expires after 3 s settle window";
+
+    enforce.RecordAutoHideObserved(true, 40000);
+    EXPECT_EQ(enforce.failures, 0) << "stable auto-hide observation past reapply window resets failures";
+
+    atrium::TrayHostYieldPolicy yield;
+    EXPECT_FALSE(yield.OnShellPid(100, false, false, 1000));
+    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
+    EXPECT_FALSE(yield.OnShellPid(101, false, false, 5000)) << "single Explorer restart does not arm crash-loop cooldown";
+    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
+    EXPECT_FALSE(yield.OnShellPid(102, false, false, 9000)) << "repeated rapid PID churn arms RapidLoss cooldown";
+    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::RapidLoss);
+    bool newlyYielded = false;
+    EXPECT_FALSE(yield.OnExplorerFirst(10000, newlyYielded)) << "yields while Explorer crash-loop cooldown is active";
+    EXPECT_TRUE(yield.OnShellPid(103, false, false, 45000)) << "resumes cleanly once PID stayed stable >= 30 s";
+    EXPECT_EQ(yield.Reason(), atrium::TrayHostYieldReason::None);
 }
 
 } // namespace

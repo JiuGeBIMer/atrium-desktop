@@ -161,6 +161,13 @@ inline std::wstring NormalizeCatalogArgs(const std::wstring& args)
 
 inline bool IsCatalogDrivePath(std::wstring_view id) { return id.size() > 2 && id[1] == L':' && (id[2] == L'\\' || id[2] == L'/'); }
 
+inline bool IsCatalogUncPath(std::wstring_view id)
+{
+    return id.size() > 3 && ((id[0] == L'\\' && id[1] == L'\\') || (id[0] == L'/' && id[1] == L'/')) && id[2] != L'\\' && id[2] != L'/';
+}
+
+inline bool IsCatalogFilesystemPath(std::wstring_view id) { return IsCatalogDrivePath(id) || IsCatalogUncPath(id); }
+
 inline std::wstring CatalogParentDir(std::wstring_view path) { return ParentDirectoryPath(path); }
 
 struct CatalogLaunchSpec {
@@ -176,7 +183,7 @@ inline std::wstring ResolveCatalogWorkingDir(std::wstring_view workDir, std::wst
 {
     if (!workDir.empty())
         return std::wstring(workDir);
-    if (requireDrivePath && !IsCatalogDrivePath(fallbackPath))
+    if (requireDrivePath && !IsCatalogFilesystemPath(fallbackPath))
         return {};
     return ParentDirectoryPath(fallbackPath);
 }
@@ -184,7 +191,7 @@ inline std::wstring ResolveCatalogWorkingDir(std::wstring_view workDir, std::wst
 inline CatalogLaunchSpec BuildCatalogLaunchSpec(const CatalogApp& app)
 {
     CatalogLaunchSpec spec;
-    if (IsCatalogDrivePath(app.id)) {
+    if (IsCatalogFilesystemPath(app.id)) {
         spec.target = app.id;
         if (FoldCatalogText(app.id).ends_with(L".lnk")) {
             spec.isShortcut = true;
@@ -208,9 +215,9 @@ inline CatalogLaunchSpec BuildCatalogLaunchSpec(const CatalogApp& app)
 
 inline CatalogLaunchSpec BuildCatalogAdminLaunchSpec(const CatalogApp& app, bool linkExists)
 {
-    if (linkExists && IsCatalogDrivePath(app.id) && FoldCatalogText(app.id).ends_with(L".lnk"))
+    if (linkExists && IsCatalogFilesystemPath(app.id) && FoldCatalogText(app.id).ends_with(L".lnk"))
         return BuildCatalogLaunchSpec(app);
-    const std::wstring file = !app.target.empty() ? app.target : (IsCatalogDrivePath(app.id) ? app.id : std::wstring{});
+    const std::wstring file = !app.target.empty() ? app.target : (IsCatalogFilesystemPath(app.id) ? app.id : std::wstring{});
     if (file.empty())
         return {};
     CatalogLaunchSpec spec;
@@ -233,7 +240,7 @@ inline bool MergeStartMenuShortcuts(std::vector<CatalogApp>& apps, const std::ve
             seenIds.insert(NormalizeCatalogPath(app.id));
         if (!app.aumid.empty())
             seenAumids.insert(FoldCatalogText(app.aumid));
-        else if (!app.id.empty() && !IsCatalogDrivePath(app.id))
+        else if (!app.id.empty() && !IsCatalogFilesystemPath(app.id))
             seenAumids.insert(FoldCatalogText(app.id));
         if (!app.target.empty())
             seenTargetArgs.emplace(NormalizeCatalogPath(app.target), NormalizeCatalogArgs(app.args));

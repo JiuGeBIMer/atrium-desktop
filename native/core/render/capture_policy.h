@@ -15,6 +15,7 @@ public:
 
     static constexpr uint64_t kRetryBackoffMs = 30000;
     static constexpr uint64_t kMaxRetryBackoffMs = 300000;
+    static constexpr uint64_t kMonitorFailureInitialMs = 15000;
     static constexpr uint64_t kBlackRetryInitialMs = 2000;
     static constexpr uint64_t kBlackRetryMaxMs = 120000;
     static constexpr uint64_t kBlackDetectMs = 1500;
@@ -22,10 +23,32 @@ public:
     static constexpr float kBlackLumaThreshold = 0.01f;
     static constexpr int kMaxBlackRestarts = 2;
 
+    static constexpr uint64_t RenderRetryDelayMs(int consecutiveFailures)
+    {
+        if (consecutiveFailures <= 1)
+            return 1000;
+        if (consecutiveFailures == 2)
+            return 2000;
+        if (consecutiveFailures == 3)
+            return 5000;
+        if (consecutiveFailures == 4)
+            return 10000;
+        return 30000;
+    }
+
     void BeginSession(uintptr_t monitorId = 0, unsigned captureGeneration = 0)
     {
         blackSince_.reset();
         healthySince_.reset();
+        if (monitorFailed_ && (monitorId != monitorFailedMonitor_ || captureGeneration != monitorFailedGeneration_)) {
+            monitorFailed_ = false;
+            monitorFailureBackoffMs_ = kMonitorFailureInitialMs;
+            wallpaperUntil_ = 0;
+            if (!blackEscalated_) {
+                duplicationFailed_ = false;
+                retryBackoffMs_ = kRetryBackoffMs;
+            }
+        }
         if (lastBlackGeneration_ && captureGeneration != *lastBlackGeneration_) {
             lastBlackGeneration_.reset();
             blackRetryBackoffMs_ = kBlackRetryInitialMs;
@@ -54,7 +77,9 @@ public:
     {
         if (remote || nowMs < wallpaperUntil_)
             return InitialSource::Wallpaper;
-        return duplicationFailed_ ? InitialSource::MonitorCapture : InitialSource::Duplication;
+        if (duplicationFailed_ && (elsewhere_ || nowMs < duplicationRetryAt_))
+            return InitialSource::MonitorCapture;
+        return InitialSource::Duplication;
     }
 
     void OnDuplicationUnavailable(uint64_t nowMs, DuplicationFailure reason = DuplicationFailure::Transient, uintptr_t monitorId = 0,
@@ -97,8 +122,19 @@ public:
         duplicationFailed_ = false;
         elsewhere_ = false;
         blackEscalated_ = false;
+        monitorFailed_ = false;
+        monitorFailureBackoffMs_ = kMonitorFailureInitialMs;
         retryBackoffMs_ = kRetryBackoffMs;
         healthySince_.reset();
+    }
+
+    void OnMonitorCaptureFailed(uint64_t nowMs, uintptr_t monitorId = 0, unsigned captureGeneration = 0)
+    {
+        monitorFailed_ = true;
+        monitorFailedMonitor_ = monitorId;
+        monitorFailedGeneration_ = captureGeneration;
+        wallpaperUntil_ = nowMs + monitorFailureBackoffMs_;
+        monitorFailureBackoffMs_ = std::min<uint64_t>(monitorFailureBackoffMs_ * 2, kMaxRetryBackoffMs);
     }
 
     bool ShouldExitBlackoutWallpaper(bool blackOut, uint64_t nowMs) const { return blackOut && nowMs >= wallpaperUntil_; }
@@ -162,10 +198,14 @@ private:
     bool duplicationFailed_ = false;
     bool elsewhere_ = false;
     bool blackEscalated_ = false;
+    bool monitorFailed_ = false;
     uintptr_t elsewhereMonitor_ = 0;
     unsigned elsewhereGeneration_ = 0;
+    uintptr_t monitorFailedMonitor_ = 0;
+    unsigned monitorFailedGeneration_ = 0;
     uint64_t duplicationRetryAt_ = 0;
     uint64_t retryBackoffMs_ = kRetryBackoffMs;
+    uint64_t monitorFailureBackoffMs_ = kMonitorFailureInitialMs;
     uint64_t blackRetryBackoffMs_ = kBlackRetryInitialMs;
     std::optional<unsigned> lastBlackGeneration_;
     uint64_t wallpaperUntil_ = 0;

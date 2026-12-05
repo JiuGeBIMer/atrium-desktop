@@ -24,8 +24,10 @@ public:
     void CheckNow();
     // Wakes the background checker on system resume when automatic checks are enabled.
     void OnPowerResume();
-    // UI thread; completion or next startup. `show` gets the update card, or nothing to clear it.
-    void NotifyPrepared(const std::function<void(std::optional<Notice> card, bool silent)>& show);
+    // UI thread; completion or next startup. `show` returns whether the popup was actually shown (or cleared).
+    void NotifyPrepared(const std::function<bool(std::optional<Notice> card, bool silent)>& show);
+    // UI thread; records ready-notified.txt once the update popup actually becomes visible.
+    void AcknowledgePreparedUpdate();
 
 private:
     void Run();
@@ -34,6 +36,7 @@ private:
     HANDLE stop_;
     HANDLE wake_;
     std::wstring cache_;
+    std::wstring pendingNotifiedTag_;
     std::mutex mutex_;
     bool autoCheck_;
     bool manualRequested_ = false;

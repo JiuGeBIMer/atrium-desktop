@@ -96,7 +96,7 @@ private:
     VARIANT var_{};
 };
 
-bool IsWindowElevatedOrProtected(HWND hwnd)
+bool VerifyExplorerComTarget(HWND hwnd, bool requireMediumShell, bool verifyCallerMatchesPreference = false)
 {
     if (!hwnd)
         return false;
@@ -106,9 +106,25 @@ bool IsWindowElevatedOrProtected(HWND hwnd)
         return false;
     const winrt::handle proc{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)};
     if (!proc)
-        return GetLastError() == ERROR_ACCESS_DENIED;
-    const DWORD rid = ProcessIntegrityRid(proc.get());
-    return rid != 0 && IsElevatedIntegrityRid(rid);
+        return false;
+    const ProcessSecurityContext& selfSec = SelfSecurityContext();
+    const ProcessSecurityContext targetSec = QueryProcessSecurityContext(proc.get());
+    if (!selfSec.valid || !targetSec.valid || targetSec.sessionId != selfSec.sessionId || targetSec.hasUiAccess ||
+        _wcsicmp(targetSec.userSid.c_str(), selfSec.userSid.c_str()) != 0)
+        return false;
+    if (verifyCallerMatchesPreference) {
+        const PrivilegeMode expectedMode = requireMediumShell ? PrivilegeMode::Standard : PrivilegeMode::ElevatedUnified;
+        if (!CallerAllowsExplorerShellPreference(expectedMode, selfSec) || (selfSec.isUacLimitedFiltered && !targetSec.isUacLimitedFiltered) ||
+            targetSec.logonId.LowPart != selfSec.logonId.LowPart || targetSec.logonId.HighPart != selfSec.logonId.HighPart)
+            return false;
+        winrt::handle selfToken, targetToken;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, selfToken.put()) || !OpenProcessToken(proc.get(), TOKEN_QUERY, targetToken.put()) ||
+            !CallerTokenSubsumesTarget(selfToken.get(), targetToken.get()))
+            return false;
+    }
+    if (requireMediumShell)
+        return !targetSec.isElevated && targetSec.integrityRid == SECURITY_MANDATORY_MEDIUM_RID;
+    return targetSec.isElevated == selfSec.isElevated && targetSec.integrityRid == selfSec.integrityRid;
 }
 
 std::wstring NormalizeAppsFolderTarget(const LaunchRequest& request)
@@ -160,7 +176,7 @@ LaunchResult LaunchViaExplorerToken(const LaunchRequest& request)
     DWORD shellPid = 0;
     if (shellWindow)
         GetWindowThreadProcessId(shellWindow, &shellPid);
-    if (!shellWindow || !shellPid || IsWindowElevatedOrProtected(shellWindow))
+    if (!shellWindow || !shellPid || !VerifyExplorerComTarget(shellWindow, true))
         return LaunchResult{LaunchOutcome::Failed, ERROR_ACCESS_DENIED, nullptr};
 
     const winrt::handle shellProc{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shellPid)};
@@ -206,14 +222,17 @@ LaunchResult LaunchViaExplorerToken(const LaunchRequest& request)
     return LaunchResult{LaunchOutcome::Succeeded, 0, processOut};
 }
 
-LaunchResult ExecuteExplorerComDispatch(const LaunchRequest& request)
+LaunchResult ExecuteExplorerComDispatch(const LaunchRequest& request, bool requireMediumShell = true, bool* shellExecuteInvoked = nullptr,
+                                        bool verifyCallerMatchesPreference = false)
 {
+    if (shellExecuteInvoked)
+        *shellExecuteInvoked = false;
     const HWND shellWindow = GetShellWindow();
     if (!shellWindow)
         return LaunchResult{LaunchOutcome::Failed, ERROR_SERVICE_NOT_ACTIVE, nullptr};
-    if (IsHungAppWindow(shellWindow) || !ShellResponsive(shellWindow, 300, false))
+    if (IsHungAppWindow(shellWindow) || !ShellResponsive(shellWindow, 300, true))
         return LaunchResult{LaunchOutcome::TimedOutOrUnknown, ERROR_TIMEOUT, nullptr};
-    if (IsWindowElevatedOrProtected(shellWindow))
+    if (!VerifyExplorerComTarget(shellWindow, requireMediumShell, verifyCallerMatchesPreference))
         return LaunchResult{LaunchOutcome::Failed, ERROR_ACCESS_DENIED, nullptr};
 
     winrt::com_ptr<IShellWindows> shellWindows;
@@ -226,9 +245,10 @@ LaunchResult ExecuteExplorerComDispatch(const LaunchRequest& request)
     long desktopHwnd = 0;
     winrt::com_ptr<IDispatch> desktopDisp;
     hr = shellWindows->FindWindowSW(&empty, &empty, SWC_DESKTOP, &desktopHwnd, SWFO_NEEDDISPATCH, desktopDisp.put());
-    if (hr != S_OK || !desktopDisp)
+    if (hr != S_OK || !desktopDisp || desktopHwnd == 0)
         return LaunchResult{LaunchOutcome::Failed, FAILED(hr) ? static_cast<DWORD>(hr) : ERROR_NOT_FOUND, nullptr};
-    if (desktopHwnd != 0 && IsWindowElevatedOrProtected(reinterpret_cast<HWND>(static_cast<LONG_PTR>(desktopHwnd))))
+    const HWND desktop = reinterpret_cast<HWND>(static_cast<LONG_PTR>(desktopHwnd));
+    if (!VerifyExplorerComTarget(desktop, requireMediumShell, verifyCallerMatchesPreference))
         return LaunchResult{LaunchOutcome::Failed, ERROR_ACCESS_DENIED, nullptr};
 
     auto serviceProvider = desktopDisp.try_as<IServiceProvider>();
@@ -266,12 +286,15 @@ LaunchResult ExecuteExplorerComDispatch(const LaunchRequest& request)
     const ScopedVariant verbVar(request.verb);
     const ScopedVariant showVar(request.show);
 
+    if (shellExecuteInvoked)
+        *shellExecuteInvoked = true;
     hr = shellDispatch->ShellExecute(fileBstr.Get(), argsVar.Get(), dirVar.Get(), verbVar.Get(), showVar.Get());
     if (hr == S_OK)
         return LaunchResult{LaunchOutcome::Succeeded, 0, nullptr};
-    if (hr == RPC_E_TIMEOUT || hr == HRESULT_FROM_WIN32(ERROR_TIMEOUT))
-        return LaunchResult{LaunchOutcome::TimedOutOrUnknown, ERROR_TIMEOUT, nullptr};
-    return LaunchResult{LaunchOutcome::Failed, FAILED(hr) ? static_cast<DWORD>(hr) : ERROR_GEN_FAILURE, nullptr};
+    if (IsDefiniteNonExecutionHr(hr))
+        return LaunchResult{LaunchOutcome::Failed, static_cast<DWORD>(hr), nullptr};
+    const DWORD err = hr == S_FALSE ? DWORD(ERROR_GEN_FAILURE) : (FAILED(hr) ? static_cast<DWORD>(hr) : DWORD(ERROR_TIMEOUT));
+    return LaunchResult{LaunchOutcome::TimedOutOrUnknown, err, nullptr};
 }
 
 LaunchResult ExecuteExplorerComMedium(const LaunchRequest& request)
@@ -281,7 +304,18 @@ LaunchResult ExecuteExplorerComMedium(const LaunchRequest& request)
         if (tokenRes.outcome == LaunchOutcome::Succeeded)
             return tokenRes;
     }
-    return ExecuteExplorerComDispatch(request);
+    return ExecuteExplorerComDispatch(request, true);
+}
+
+LaunchResult ExecutePreferredDirectOrExplorer(const LaunchRequest& request, ExplorerShellMode mode)
+{
+    if (mode != ExplorerShellMode::DirectOnly) {
+        bool invoked = false;
+        const LaunchResult comRes = ExecuteExplorerComDispatch(request, mode == ExplorerShellMode::PreferMediumShellWithFallback, &invoked, true);
+        if (invoked && comRes.outcome != LaunchOutcome::Failed)
+            return comRes;
+    }
+    return ExecuteDirect(request, false);
 }
 
 struct LaunchWaitState {
@@ -295,6 +329,7 @@ struct LaunchWaitState {
 struct QueuedLaunch {
     LaunchRequest request;
     LaunchRoute route = LaunchRoute::DirectCurrentToken;
+    ExplorerShellMode explorerMode = ExplorerShellMode::DirectOnly;
     std::shared_ptr<LaunchWaitState> waitState;
 };
 
@@ -454,8 +489,8 @@ private:
                 }
             }
             if (hasJob) {
-                const LaunchResult result =
-                    job.route == LaunchRoute::ExplorerComMedium ? ExecuteExplorerComMedium(job.request) : ExecuteDirect(job.request, false);
+                const LaunchResult result = job.route == LaunchRoute::ExplorerComMedium ? ExecuteExplorerComMedium(job.request) :
+                                                                                          ExecutePreferredDirectOrExplorer(job.request, job.explorerMode);
                 if (!job.waitState)
                     LogLaunchFailureIfNeeded(job.request, job.route, result);
                 CompleteWaitState(job.waitState, result);
@@ -522,6 +557,35 @@ LaunchRoute ResolveRuntimeLaunchRoute(const LaunchRequest& request, PrivilegeMod
 
 } // namespace
 
+bool IsDefiniteNonExecutionHr(HRESULT hr)
+{
+    switch (hr) {
+    case RPC_E_CALL_REJECTED:
+    case RPC_E_SERVERCALL_REJECTED:
+    case RPC_E_SERVERCALL_RETRYLATER:
+    case RPC_E_RETRY:
+    case RPC_E_CANTTRANSMIT_CALL:
+    case RPC_E_CANTPOST_INSENDCALL:
+    case RPC_E_CANTCALLOUT_INASYNCCALL:
+    case RPC_E_CANTCALLOUT_INEXTERNALCALL:
+    case RPC_E_CANTCALLOUT_AGAIN:
+    case RPC_E_CANTCALLOUT_ININPUTSYNCCALL:
+    case RPC_E_SERVER_DIED_DNE:
+    case RPC_E_CLIENT_CANTMARSHAL_DATA:
+    case RPC_E_SERVER_CANTUNMARSHAL_DATA:
+    case CO_E_SERVER_STOPPING:
+    case CO_E_OBJNOTCONNECTED:
+    case E_INVALIDARG:
+    case E_ACCESSDENIED:
+    case E_NOINTERFACE:
+    case E_NOTIMPL:
+    case HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND):
+    case HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND):
+    case HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION): return true;
+    default: return false;
+    }
+}
+
 LaunchRoute ResolveLaunchRoute(PrivilegeMode mode, LaunchPrivilege privilege, LaunchTargetKind /*kind*/, const std::wstring& verb, bool selfElevated)
 {
     if (privilege == LaunchPrivilege::RequestElevation || IsRunAsVerb(verb))
@@ -546,6 +610,31 @@ LaunchRoute ResolveLaunchRoute(PrivilegeMode mode, LaunchPrivilege privilege, La
     return privilege == LaunchPrivilege::RequireMedium ? LaunchRoute::BlockedMismatch : LaunchRoute::DirectCurrentToken;
 }
 
+bool CallerAllowsExplorerShellPreference(PrivilegeMode mode, const ProcessSecurityContext& callerSec)
+{
+    if (!callerSec.valid || callerSec.isRestricted || callerSec.isAppContainer)
+        return false;
+    if (mode == PrivilegeMode::Standard)
+        return !callerSec.isElevated && callerSec.integrityRid == SECURITY_MANDATORY_MEDIUM_RID;
+    if (mode == PrivilegeMode::ElevatedUnified)
+        return callerSec.isElevated && callerSec.integrityRid >= SECURITY_MANDATORY_MEDIUM_RID;
+    return false;
+}
+
+ExplorerShellMode ResolveExplorerShellPreference(PrivilegeMode mode, const LaunchRequest& request, const ProcessSecurityContext* callerSec)
+{
+    const bool defaultVerb = request.verb.empty() || _wcsicmp(request.verb.c_str(), L"open") == 0;
+    if (!request.preferExplorerShell || request.captureProcess || request.privilege != LaunchPrivilege::ShellDefault || !defaultVerb)
+        return ExplorerShellMode::DirectOnly;
+    if (callerSec && !CallerAllowsExplorerShellPreference(mode, *callerSec))
+        return ExplorerShellMode::DirectOnly;
+    if (mode == PrivilegeMode::Standard)
+        return ExplorerShellMode::PreferMediumShellWithFallback;
+    if (mode == PrivilegeMode::ElevatedUnified)
+        return ExplorerShellMode::PreferSameElevationShellWithFallback;
+    return ExplorerShellMode::DirectOnly;
+}
+
 void StartShellLaunch() { LauncherInstance().Start(); }
 
 void StopShellLaunch() { LauncherInstance().Stop(); }
@@ -565,14 +654,16 @@ LaunchResult ShellLaunch(const LaunchRequest& request, DWORD timeoutMs)
 
     auto state = std::make_shared<LaunchWaitState>();
     if (route == LaunchRoute::DirectRunAs) {
-        auto job = std::make_unique<QueuedLaunch>(QueuedLaunch{request, route, state});
+        auto job = std::make_unique<QueuedLaunch>(QueuedLaunch{request, route, ExplorerShellMode::DirectOnly, state});
         if (!TrySubmitThreadpoolCallback(RunAsThreadpoolProc, job.get(), nullptr))
             return LaunchResult{LaunchOutcome::Failed, GetLastError(), nullptr};
         [[maybe_unused]] QueuedLaunch* raw = job.release();
         return WaitForLaunch(state, timeoutMs);
     }
 
-    LauncherInstance().Enqueue(QueuedLaunch{request, route, state});
+    const ExplorerShellMode explorerMode =
+        route == LaunchRoute::DirectCurrentToken ? ResolveExplorerShellPreference(mode, request, &SelfSecurityContext()) : ExplorerShellMode::DirectOnly;
+    LauncherInstance().Enqueue(QueuedLaunch{request, route, explorerMode, state});
     const LaunchResult result = WaitForLaunch(state, timeoutMs);
     LogLaunchFailureIfNeeded(request, route, result);
     return result;
@@ -591,7 +682,7 @@ void ShellLaunchAsync(LaunchRequest request)
     }
 
     if (route == LaunchRoute::DirectRunAs) {
-        auto job = std::make_unique<QueuedLaunch>(QueuedLaunch{std::move(request), route, nullptr});
+        auto job = std::make_unique<QueuedLaunch>(QueuedLaunch{std::move(request), route, ExplorerShellMode::DirectOnly, nullptr});
         if (!TrySubmitThreadpoolCallback(RunAsThreadpoolProc, job.get(), nullptr)) {
             Log(L"launch: threadpool dispatch failed (%lu)", GetLastError());
             return;
@@ -600,7 +691,9 @@ void ShellLaunchAsync(LaunchRequest request)
         return;
     }
 
-    LauncherInstance().Enqueue(QueuedLaunch{std::move(request), route, nullptr});
+    const ExplorerShellMode explorerMode =
+        route == LaunchRoute::DirectCurrentToken ? ResolveExplorerShellPreference(mode, request, &SelfSecurityContext()) : ExplorerShellMode::DirectOnly;
+    LauncherInstance().Enqueue(QueuedLaunch{std::move(request), route, explorerMode, nullptr});
 }
 
 } // namespace atrium

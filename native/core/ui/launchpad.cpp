@@ -39,11 +39,18 @@ Launchpad::Launchpad(HINSTANCE instance, AppCatalog& catalog) : surface_(instanc
 {
     surface_.paint = [this](Canvas& c) { Paint(c); };
     surface_.message = [this](UINT m, WPARAM w, LPARAM l, LRESULT& r) { return Message(m, w, l, r); };
-    surface_.onDismiss = [this] { Close(false); };
+    surface_.onDismiss = [this] {
+        if (!DialogOpen())
+            Close(false);
+    };
 }
 
 Launchpad::~Launchpad()
 {
+    if (alive_)
+        *alive_ = false;
+    if (dialogState_)
+        *dialogState_ = false;
     if (mouseWatcherToken_ > 0)
         KeyboardHook::Instance().RemoveMouseDownWatcher(std::exchange(mouseWatcherToken_, 0));
     if (auto done = std::exchange(pickDone_, {}))
@@ -52,6 +59,8 @@ Launchpad::~Launchpad()
 
 void Launchpad::Open(RECT work, HWND previous)
 {
+    if (DialogOpen())
+        return;
     if (auto done = std::exchange(pickDone_, {})) // opened anew while apps were chosen for another list
         done(std::nullopt);
     previous_ = previous;
@@ -160,6 +169,13 @@ std::vector<CatalogApp> Launchpad::LaunchableApps() const
                 apps.push_back(app);
     // As on macOS: Windows' own first, then the apps in the order they came (by name among equals).
     std::ranges::stable_sort(apps, {}, &CatalogApp::installed);
+    for (const LaunchpadCustomApp& custom : layout_.customApps) {
+        if (custom.path.empty())
+            continue;
+        if (std::ranges::any_of(apps, [&](const CatalogApp& a) { return SameLaunchpadId(a.id, custom.path); }))
+            continue;
+        apps.push_back(BuildCachedCustomCatalogApp(custom.path, custom.name, custom.target, custom.args, custom.aumid, custom.workDir));
+    }
     return apps;
 }
 
@@ -217,7 +233,7 @@ void Launchpad::Prewarm(RECT work)
 
 void Launchpad::Close(bool launched)
 {
-    if (!surface_.Visible() || closing_)
+    if (DialogOpen() || !surface_.Visible() || closing_)
         return;
     if (pickCategory_ == kExternalPick) {
         FinishExternalPick(false); // closes Launchpad, the list hears nothing was chosen
@@ -334,7 +350,10 @@ std::wstring Launchpad::FolderTitle(std::wstring_view id) const
     return Tr(L"New folder");
 }
 
-bool Launchpad::Hidden(const std::wstring& id) const { return std::ranges::find(layout_.hidden, id) != layout_.hidden.end(); }
+bool Launchpad::Hidden(const std::wstring& id) const
+{
+    return std::ranges::any_of(layout_.hidden, [&](const std::wstring& hiddenId) { return SameLaunchpadId(hiddenId, id); });
+}
 
 void Launchpad::SplitCustomFolders(const std::map<std::wstring, const CatalogApp*>& byId, const std::vector<LaunchpadFolder>& folders,
                                    std::set<std::wstring>& grouped)
@@ -343,9 +362,11 @@ void Launchpad::SplitCustomFolders(const std::map<std::wstring, const CatalogApp
         if (!IsCustomFolder(f.id))
             continue;
         std::vector<CatalogApp> members;
-        for (const std::wstring& appId : f.apps)
-            if (auto it = byId.find(appId); it != byId.end() && grouped.insert(appId).second)
+        for (const std::wstring& appId : f.apps) {
+            const std::wstring key = NormalizeLaunchpadId(appId);
+            if (auto it = byId.find(key); it != byId.end() && grouped.insert(key).second)
                 members.push_back(*it->second);
+        }
         if (members.empty())
             continue;
         const std::wstring title = f.name.empty() ? Tr(L"New folder") : f.name;
@@ -369,21 +390,23 @@ void Launchpad::Split()
     std::map<std::wstring, const CatalogApp*> byId;
     for (const CatalogApp& app : apps_)
         if (!Hidden(app.id) && (!cat || AppInLaunchpadCategory(app, StartFolderFor(app.id), *cat)))
-            byId.emplace(app.id, &app);
+            byId.emplace(NormalizeLaunchpadId(app.id), &app);
     std::set<std::wstring> grouped;
     SplitCustomFolders(byId, cat ? cat->folders : layout_.folders, grouped);
     if (!cat) {
         for (const CatalogApp& app : apps_)
-            if (!Hidden(app.id) && !grouped.contains(app.id))
+            if (!Hidden(app.id) && !grouped.contains(NormalizeLaunchpadId(app.id)))
                 (app.system ? system_ : app.microsoft ? microsoft_ : tiles_).push_back(app);
         if (!microsoft_.empty())
             tiles_.push_back(CatalogApp{.name = Tr(L"Microsoft apps"), .id = kMicrosoftFolderId});
         if (!system_.empty())
             tiles_.push_back(CatalogApp{.name = Tr(L"System apps"), .id = kFolderId});
     } else {
-        for (const CatalogApp& app : apps_)
-            if (byId.contains(app.id) && !grouped.contains(app.id))
+        for (const CatalogApp& app : apps_) {
+            const std::wstring key = NormalizeLaunchpadId(app.id);
+            if (byId.contains(key) && !grouped.contains(key))
                 tiles_.push_back(app);
+        }
     }
     ApplyOrder();
 }

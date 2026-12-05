@@ -553,7 +553,7 @@ void SystemChrome::SetTaskbarHidden(bool hidden)
     if (hidden && exiting_)
         return;
     if (!hidden)
-        resyncedWork_.clear();
+        resyncedWork_.clear(), enforcePolicy_.Reset();
     if (!hidden || !g_taskbarVisibility.hidden.load())
         reshowGuard_.Reset();
     TaskbarChromeState state{g_taskbarVisibility.hidden.load(), autoHideOurs_.load()};
@@ -608,29 +608,60 @@ void SystemChrome::SetBannersHidden(bool hidden)
     autoPlayBannerReady_ = state.autoPlayBannerReady;
 }
 
+void SystemChrome::OnShellRestart()
+{
+    if (exiting_)
+        return;
+    resyncedWork_.clear();
+    enforcePolicy_.OnShellRestart(GetTickCount64(), reinterpret_cast<uintptr_t>(ShellTaskbar()));
+    Watch();
+}
+
+void SystemChrome::EnforceAutoHide(const ULONGLONG tickNow)
+{
+    // Hidden but not auto-hide, the taskbar keeps its strip of the work area and maximized
+    // windows stop its height short of the bottom. Auto-hide can be lost after it was set:
+    // set before Explorer's taskbar was ready at sign-in, Explorer restarted, another program.
+    const auto autoHide = QueryAutoHide();
+    if (!autoHide.has_value())
+        return;
+    enforcePolicy_.RecordAutoHideObserved(*autoHide, tickNow);
+    if (*autoHide)
+        return;
+    ChromeRecord intended = CurrentRecord();
+    intended.autoHide = true;
+    if (!SaveRecord(intended)) {
+        Log(L"chrome: could not save recovery record; taskbar auto-hide not re-applied");
+        return;
+    }
+    const bool applied = SetAutoHideSynced(true, true);
+    const auto verified = applied ? QueryAutoHide() : std::optional<bool>{false};
+    const bool ok = applied && verified.value_or(false);
+    const ULONGLONG backoffMs = enforcePolicy_.RecordAutoHideApply(ok, tickNow);
+    if (!applied) {
+        intended.autoHide = autoHideOurs_.load();
+        if (!SaveRecord(intended))
+            Log(L"chrome: could not update recovery record after SetAutoHide failed");
+        if (enforcePolicy_.failures <= 2)
+            Log(L"chrome: SetAutoHide failed during enforce; backing off %llu ms", backoffMs);
+        return;
+    }
+    autoHideOurs_ = true;
+    if (backoffMs == 0)
+        Log(L"chrome: the taskbar was no longer auto-hide; set again");
+    else if (enforcePolicy_.failures <= 2)
+        Log(L"chrome: taskbar auto-hide did not stick; backing off %llu ms", backoffMs);
+    ScheduleRefit();
+}
+
 void SystemChrome::Enforce()
 {
     if (exiting_)
         return;
-    if (g_taskbarVisibility.ShouldHide() && !reshowGuard_.ShouldBackOff(GetTickCount64())) {
-        // Hidden but not auto-hide, the taskbar keeps its strip of the work area and maximized
-        // windows stop its height short of the bottom. Auto-hide can be lost after it was set:
-        // set before Explorer's taskbar was ready at sign-in, Explorer restarted, another program.
-        if (const auto autoHide = QueryAutoHide(); autoHide.has_value() && !*autoHide) {
-            ChromeRecord intended = CurrentRecord();
-            intended.autoHide = true;
-            if (!SaveRecord(intended)) {
-                Log(L"chrome: could not save recovery record; taskbar auto-hide not re-applied");
-            } else if (SetAutoHideSynced(true, true)) {
-                autoHideOurs_ = true;
-                Log(L"chrome: the taskbar was no longer auto-hide; set again");
-                ScheduleRefit();
-            } else {
-                intended.autoHide = autoHideOurs_.load();
-                if (!SaveRecord(intended))
-                    Log(L"chrome: could not update recovery record after SetAutoHide failed");
-            }
-        }
+    const ULONGLONG tickNow = GetTickCount64();
+    const HWND shell = ShellTaskbar();
+    if (g_taskbarVisibility.ShouldHide() && !reshowGuard_.ShouldBackOff(tickNow) && enforcePolicy_.CanEnforce(tickNow, reinterpret_cast<uintptr_t>(shell))) {
+        EnforceAutoHide(tickNow);
         HideTaskbars();
         ResyncStuckWorkArea();
         Watch(); // Explorer may have been restarted
@@ -736,6 +767,8 @@ void CALLBACK SystemChrome::OnShow(HWINEVENTHOOK, DWORD, HWND w, LONG obj, LONG,
         return;
     if (g_chrome) {
         const ULONGLONG now = GetTickCount64();
+        if (g_chrome->enforcePolicy_.InSettlePeriod(now, reinterpret_cast<uintptr_t>(ShellTaskbar())))
+            return;
         if (g_chrome->reshowGuard_.ShouldBackOff(now))
             return;
         if (g_chrome->reshowGuard_.Record(now)) {

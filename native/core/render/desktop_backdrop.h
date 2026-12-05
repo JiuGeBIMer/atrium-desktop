@@ -120,6 +120,7 @@ private:
 
     // The desktop window's capture.
     HWND desktop_ = nullptr;
+    double captureStartedAtMs_ = 0;
     double retryMs_ = 0; // when to try the capture again (Explorer restarting)
     double targetCheckMs_ = 0;
     HWND failedWorker_ = nullptr;

@@ -806,4 +806,83 @@ TEST(MessengersTest, AllMessengersForegroundClearsBadges)
     EXPECT_EQ(pids, (std::vector<DWORD>{100, 200}));
 }
 
+TEST(MessengersTest, WeChatGenericKeyDedupConcurrentUnreadAndSelfSent)
+{
+    // Generic / colliding AutomationId across distinct chats (#306) must not overwrite states[key] on every poll.
+    using Row = std::pair<std::wstring, WeChatRow>;
+    std::vector<Row> rawRows{
+        {L"session_item", {L"Alice", L"ping", 1, false, false, false, false}},
+        {L"session_item", {L"Bob", L"ok", 0, false, false, false, false}},
+        {L"session_item", {L"Alice", L"", 0, false, false, false, false}}, // duplicate Alice cell should keep unread=1 & summary="ping"
+    };
+    NormalizeWeChatRows(rawRows);
+    ASSERT_EQ(rawRows.size(), 2u) << "colliding generic keys fall back to chat name and deduplicate";
+    EXPECT_EQ(rawRows[0].first, L"Alice");
+    EXPECT_EQ(rawRows[0].second.unread, 1);
+    EXPECT_EQ(rawRows[0].second.summary, L"ping");
+    EXPECT_EQ(rawRows[1].first, L"Bob");
+
+    std::map<std::wstring, WeChatChatState> states;
+    EXPECT_TRUE(DiffWeChatRows(rawRows, false, true, states, false).empty());
+    // Polling identical rows repeatedly must never re-fire.
+    for (int i = 0; i < 3; ++i)
+        EXPECT_TRUE(DiffWeChatRows(rawRows, true, true, states, true).empty()) << "stable normalized rows never re-fire";
+
+    // Even a custom shared AutomationId colliding across two different chats disambiguates persistently across polls.
+    std::set<std::wstring> persistentCollisions;
+    std::vector<Row> collidingCustom{
+        {L"qt_row_0", {L"Carol", L"hi", 1, false, false, false, false}},
+        {L"qt_row_0", {L"Dave", L"bye", 0, false, false, false, false}},
+    };
+    NormalizeWeChatRows(collidingCustom, &persistentCollisions);
+    ASSERT_EQ(collidingCustom.size(), 2u);
+    EXPECT_EQ(collidingCustom[0].first, L"Carol");
+    EXPECT_EQ(collidingCustom[1].first, L"Dave");
+    // Once Dave scrolls away, Carol keeps her stable "Carol" key instead of snapping back to "qt_row_0".
+    std::vector<Row> singleAfterScroll{
+        {L"qt_row_0", {L"Carol", L"hi", 1, false, false, false, false}},
+    };
+    NormalizeWeChatRows(singleAfterScroll, &persistentCollisions);
+    ASSERT_EQ(singleAfterScroll.size(), 1u);
+    EXPECT_EQ(singleAfterScroll[0].first, L"Carol");
+
+    // Concurrent countRose on one chat prevents openSummaryRose on an open chat (unread==0) during same poll,
+    // and DB selfSent rows never trigger alerts.
+    std::map<std::wstring, WeChatChatState> diffStates{
+        {L"open_chat", {0, L"old text"}},
+        {L"other_chat", {0, L"prev"}},
+        {L"self_chat", {0, L"their msg"}},
+    };
+    const std::vector<Row> concurrentRows{
+        {L"open_chat", {L"OpenChat", L"phone reply", 0, false, false, false, false}},
+        {L"other_chat", {L"OtherChat", L"incoming", 1, false, false, false, false}},
+        {L"self_chat", {L"SelfChat", L"sent from phone", 1, false, false, false, true}},
+    };
+    const std::vector<Notice> events = DiffWeChatRows(concurrentRows, true, true, diffStates, true);
+    ASSERT_EQ(events.size(), 1u) << "only real incoming non-selfSent chat fires";
+    EXPECT_EQ(events[0].title, L"OtherChat");
+
+    // Unseen unread chat appearing in 4th position (index == 3) does not count as an unread increase
+    // and must not suppress an open-chat (unread==0) alert during a flash.
+    std::map<std::wstring, WeChatChatState> fourthPosStates{
+        {L"open_chat", {0, L"old text"}},
+        {L"chat_1", {0, L"a"}},
+        {L"chat_2", {0, L"b"}},
+    };
+    const std::vector<Row> fourthPosRows{
+        {L"open_chat", {L"OpenChat", L"new reply", 0, false, false, false, false}},
+        {L"chat_1", {L"Chat1", L"a", 0, false, false, false, false}},
+        {L"chat_2", {L"Chat2", L"b", 0, false, false, false, false}},
+        {L"revealed_old_unread", {L"OldUnread", L"old", 2, false, false, false, false}},
+    };
+    const std::vector<Notice> fourthPosEvents = DiffWeChatRows(fourthPosRows, true, true, fourthPosStates, true);
+    ASSERT_EQ(fourthPosEvents.size(), 1u) << "4th-position unseen unread row must not suppress open-chat alert";
+    EXPECT_EQ(fourthPosEvents[0].title, L"OpenChat");
+
+    // Account dir wxid suffix matching for DB selfSent detection.
+    EXPECT_TRUE(IsOwnWeChatAccountSender(L"C:\\xwechat_files\\wxid_abc123_1a2b", L"wxid_abc123"));
+    EXPECT_TRUE(IsOwnWeChatAccountSender(L"C:\\xwechat_files\\wxid_abc123", L"WXID_ABC123"));
+    EXPECT_FALSE(IsOwnWeChatAccountSender(L"C:\\xwechat_files\\wxid_abc123_1a2b", L"wxid_friend99"));
+}
+
 } // namespace

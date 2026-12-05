@@ -279,6 +279,7 @@ bool ExecTaskLaunch(const std::wstring& file, const std::wstring& args, const st
         req.kind = LaunchTargetKind::Executable;
     req.privilege = LaunchPrivilege::ShellDefault;
     req.noAsync = noAsync;
+    req.preferExplorerShell = !file.empty() && (req.kind != LaunchTargetKind::AppUserModelId || req.parameters.empty());
 
     const LaunchResult result = ShellLaunch(req);
     if (result.outcome != LaunchOutcome::Succeeded) {

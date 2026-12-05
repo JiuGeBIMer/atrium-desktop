@@ -204,6 +204,9 @@ void DesktopWidgets::FinishResize(Widget& w)
     if (w.glideMs <= 0)
         w.surface->ReserveResize(D2D1::SizeF());
     if (w.size != w.downSize) {
+        w.savedCol = w.col;
+        w.savedRow = w.row;
+        w.overflowHidden = false;
         if (w.kind == WidgetKind::Photos)
             LoadPhoto(w, false); // the same photo, cropped for the new size
         Save();
@@ -228,6 +231,9 @@ void DesktopWidgets::FinishDrag(Widget& w)
         w.col = c;
         w.row = rr;
     }
+    w.savedCol = w.col;
+    w.savedRow = w.row;
+    w.overflowHidden = false;
     Place(w, true);
     Save();
     Restack();

@@ -19,7 +19,7 @@
 namespace atrium {
 
 struct WindowCaptureSignal {
-    HANDLE event = nullptr;
+    HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::atomic<bool> active{false};
     WindowCaptureSignal() = default;
     WindowCaptureSignal(const WindowCaptureSignal&) = delete;
@@ -115,13 +115,7 @@ bool ComputeWindowCrop(HWND window, int maxW, int maxH, int& x, int& y, int& w, 
 
 } // namespace
 
-WindowFrameCapturer::~WindowFrameCapturer()
-{
-    ResetDevice();
-    if (frameSignal_)
-        frameSignal_->active.store(false, std::memory_order_release);
-    frameSignal_.reset();
-}
+WindowFrameCapturer::~WindowFrameCapturer() { ResetDevice(); }
 
 void WindowFrameCapturer::ResetDevice()
 {
@@ -145,13 +139,6 @@ bool WindowFrameCapturer::CheckDeviceHr(HRESULT hr, HRESULT* hrOut)
 
 bool WindowFrameCapturer::EnsureDevice(HRESULT* hrOut)
 {
-    if (!frameSignal_) {
-        auto sig = std::make_shared<WindowCaptureSignal>();
-        sig->event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!sig->event)
-            return SetHr(HRESULT_FROM_WIN32(GetLastError()), hrOut);
-        frameSignal_ = std::move(sig);
-    }
     if (d3dDevice_ && d3dContext_ && wgdDevice_)
         return true;
     ResetDevice();
@@ -288,10 +275,13 @@ bool WindowFrameCapturer::Capture(HWND window, HANDLE stopEvent, DWORD timeoutMs
     if (!CheckDeviceHr(hr, hrOut) || !cleanup.pool)
         return false;
 
-    frameSignal_->active.store(true, std::memory_order_release);
-    cleanup.signal = frameSignal_;
+    auto signal = std::make_shared<WindowCaptureSignal>();
+    if (!signal->event)
+        return SetHr(HRESULT_FROM_WIN32(GetLastError()), hrOut);
+    signal->active.store(true, std::memory_order_release);
+    cleanup.signal = signal;
     auto handler = Callback<ABI::Windows::Foundation::ITypedEventHandler<wgc::Direct3D11CaptureFramePool*, IInspectable*>>(
-        [sig = frameSignal_](wgc::IDirect3D11CaptureFramePool*, IInspectable*) -> HRESULT {
+        [sig = signal](wgc::IDirect3D11CaptureFramePool*, IInspectable*) -> HRESULT {
             if (sig->active.load(std::memory_order_acquire) && sig->event)
                 SetEvent(sig->event);
             return S_OK;
@@ -305,11 +295,10 @@ bool WindowFrameCapturer::Capture(HWND window, HANDLE stopEvent, DWORD timeoutMs
     if (!CheckDeviceHr(cleanup.pool->CreateCaptureSession(item.Get(), &cleanup.session), hrOut) || !cleanup.session)
         return false;
     ConfigureSession(cleanup.session.Get());
-    ResetEvent(frameSignal_->event);
     if (!CheckDeviceHr(cleanup.session->StartCapture(), hrOut))
         return false;
 
-    HANDLE handles[2] = {frameSignal_->event, stopEvent};
+    HANDLE handles[2] = {signal->event, stopEvent};
     const DWORD wait = WaitForMultipleObjects(stopEvent ? 2 : 1, handles, FALSE, timeoutMs);
     if (wait != WAIT_OBJECT_0 || (stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0))
         return SetHr(wait == WAIT_TIMEOUT ? HRESULT_FROM_WIN32(ERROR_TIMEOUT) : E_ABORT, hrOut);

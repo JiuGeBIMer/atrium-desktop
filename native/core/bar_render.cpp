@@ -239,6 +239,28 @@ struct BarRender {
         }
     }
 
+    std::unique_ptr<BackdropSource> SelectFallbackCapture(const Gpu& gpu, uintptr_t monitorId, Bar::SessionEnd& stop)
+    {
+        if (!bar.ShowOwnWindowsToCapture(false)) { // before the first frame, or the glass would sample itself
+            stop = CaptureSyncStop();
+            return nullptr;
+        }
+        try {
+            return std::make_unique<MonitorCapture>(gpu, snap.hmonitor, bar.frame_);
+        } catch (const winrt::hresult_error& e) {
+            Log(L"render: monitor capture failed (0x%08X); falling back to wallpaper and refreshing displays", static_cast<unsigned>(e.code()));
+            bar.capturePolicy_.OnMonitorCaptureFailed(GetTickCount64(), monitorId, captureGeneration);
+            if (!bar.ShowOwnWindowsToCapture(true)) {
+                stop = CaptureSyncStop();
+                return nullptr;
+            }
+            if (bar.input_)
+                PostMessageW(bar.input_, Bar::WM_BAR_LAYOUT, 1, 0);
+            blackOut = !remote;
+            return std::make_unique<WallpaperCapture>(gpu, snap.hmonitor, bar.frame_, L"wallpaper");
+        }
+    }
+
     std::unique_ptr<BackdropSource> SelectInitialCapture(const Gpu& gpu, Bar::SessionEnd& stop)
     {
         const auto monitorId = reinterpret_cast<uintptr_t>(captureMonitor);
@@ -267,6 +289,8 @@ struct BarRender {
                     return nullptr;
                 }
             }
+            if (capture)
+                bar.capturePolicy_.OnDuplicationRecovered();
             if (!capture && (IsDeviceRemovedHr(why) || DeviceLost(gpu, L"duplication init"))) {
                 stop = Bar::SessionEnd::Retry;
                 return nullptr;
@@ -279,13 +303,9 @@ struct BarRender {
                 Log(L"render: desktop duplication unavailable (0x%08X); Windows.Graphics.Capture, Atrium kept out of screenshots", static_cast<unsigned>(why));
             }
         }
-        if (!capture) {
-            if (!bar.ShowOwnWindowsToCapture(false)) { // before the first frame, or the glass would sample itself
-                stop = CaptureSyncStop();
-                return nullptr;
-            }
-            capture = std::make_unique<MonitorCapture>(gpu, snap.hmonitor, bar.frame_);
-        } else if (!bar.ShowOwnWindowsToCapture(true)) {
+        if (!capture)
+            return SelectFallbackCapture(gpu, monitorId, stop);
+        if (!bar.ShowOwnWindowsToCapture(true)) {
             stop = CaptureSyncStop();
             return nullptr;
         }

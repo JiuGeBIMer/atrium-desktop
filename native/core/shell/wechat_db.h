@@ -42,6 +42,7 @@ struct WeChatDbSessionRecord {
     int64_t lastTimestamp = 0;
     std::wstring lastSender;
     int lastMsgType = 0;
+    bool selfSent = false;
 };
 
 struct WeChatAccountDbPaths {
@@ -63,6 +64,7 @@ bool VerifySqlCipher4Page1(const uint8_t key32[32], const uint8_t page1[kWeChatD
 bool DecryptSqlCipher4Buffer(const std::vector<uint8_t>& rawDb, const uint8_t key32[32], bool plainHeader48, std::vector<uint8_t>& outPlain);
 bool MergeEncryptedWalInMemory(std::vector<uint8_t>& plainDb, const std::vector<uint8_t>& rawWal, const uint8_t key32[32], bool plainHeader48);
 WeChatRow BuildWeChatDbRow(const WeChatDbSessionRecord& rec, const WeChatContactPolicy* contact);
+bool IsOwnWeChatAccountSender(std::wstring_view accountDir, std::wstring_view rawLastSender);
 bool ProcessHasWeixinDll(DWORD pid);
 std::vector<WeChatAccountDbPaths> DiscoverWeChatDbAccounts();
 

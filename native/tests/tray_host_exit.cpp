@@ -146,4 +146,89 @@ TEST(TrayHostExitTest, DelayedStartStopCyclesExitQuickly)
     EXPECT_LE(elapsed, 5000) << "start/stop loop took too long (" << elapsed << " ms)";
 }
 
+TEST(TrayHostYieldPolicyTest, RapidShellPidChurnAcrossZeroGapEntersCooldown)
+{
+    TrayHostYieldPolicy policy;
+    ULONGLONG t = 1000;
+    EXPECT_FALSE(policy.OnShellPid(100, false, false, t));
+    EXPECT_EQ(policy.Reason(), TrayHostYieldReason::None);
+
+    // Explorer exits -> shellPid=0 -> restarts as new PID within 15 s (first churn does not trip cooldown yet).
+    t += 500;
+    EXPECT_FALSE(policy.OnShellPid(0, false, false, t));
+    t += 500;
+    EXPECT_FALSE(policy.OnShellPid(200, false, false, t));
+    EXPECT_EQ(policy.pidChurns, 1);
+    EXPECT_EQ(policy.Reason(), TrayHostYieldReason::None);
+
+    // Second rapid crash/restart across a zero-PID gap enters RapidLoss cooldown.
+    t += 1000;
+    EXPECT_FALSE(policy.OnShellPid(0, false, false, t));
+    t += 500;
+    EXPECT_FALSE(policy.OnShellPid(300, false, false, t));
+    EXPECT_EQ(policy.pidChurns, 2);
+    EXPECT_EQ(policy.Reason(), TrayHostYieldReason::RapidLoss);
+    EXPECT_EQ(policy.retryAt, t + 10000);
+
+    // While in cooldown, Explorer disappearing preserves RapidLoss cooldown.
+    EXPECT_FALSE(policy.OnShellPid(0, false, false, t + 100));
+    EXPECT_EQ(policy.Reason(), TrayHostYieldReason::RapidLoss);
+
+    // Nonzero PID arriving 20s later (neither <15s rapid churn nor >=30s stable) while 30s cooldown active still preserves it.
+    t += 500;
+    EXPECT_FALSE(policy.OnShellPid(0, false, false, t));
+    t += 500;
+    EXPECT_FALSE(policy.OnShellPid(350, false, false, t));
+    EXPECT_EQ(policy.pidChurns, 3);
+    EXPECT_EQ(policy.Reason(), TrayHostYieldReason::RapidLoss);
+    const ULONGLONG thirtySecDeadline = t + 30000;
+    EXPECT_EQ(policy.retryAt, thirtySecDeadline);
+    EXPECT_FALSE(policy.OnShellPid(0, false, false, t + 10000));
+    EXPECT_FALSE(policy.OnShellPid(360, false, false, t + 20000));
+    EXPECT_EQ(policy.Reason(), TrayHostYieldReason::RapidLoss) << "unexpired 30s RapidLoss cooldown survives 20s nonzero PID transition";
+    EXPECT_EQ(policy.retryAt, thirtySecDeadline);
+
+    // Ordinary rapid z-order loss arms RapidLoss; a subsequent first rapid PID change (pidChurns == 1)
+    // must keep the unexpired RapidLoss cooldown active rather than clearing retryAt.
+    TrayHostYieldPolicy zOrderThenRestart;
+    ULONGLONG zt = 1000;
+    EXPECT_FALSE(zOrderThenRestart.OnShellPid(500, false, false, zt));
+    bool zNewly = false;
+    for (int i = 0; i < TrayHostYieldPolicy::kRapidLossLimit - 1; ++i, zt += TrayHostYieldPolicy::kLossSampleMs)
+        EXPECT_TRUE(zOrderThenRestart.OnExplorerFirst(zt, zNewly));
+    EXPECT_FALSE(zOrderThenRestart.OnExplorerFirst(zt, zNewly));
+    EXPECT_EQ(zOrderThenRestart.Reason(), TrayHostYieldReason::RapidLoss);
+    const ULONGLONG zDeadline = zt + 10000;
+    EXPECT_EQ(zOrderThenRestart.retryAt, zDeadline);
+    EXPECT_FALSE(zOrderThenRestart.OnShellPid(0, false, false, zt + 500));
+    EXPECT_FALSE(zOrderThenRestart.OnShellPid(501, false, false, zt + 1000));
+    EXPECT_EQ(zOrderThenRestart.pidChurns, 1);
+    EXPECT_EQ(zOrderThenRestart.Reason(), TrayHostYieldReason::RapidLoss) << "first rapid PID churn keeps existing z-order RapidLoss cooldown";
+    EXPECT_EQ(zOrderThenRestart.retryAt, zDeadline);
+
+    // Older long-running Explorer PID (>30 s -> stablePeriod==true) restarting right after a fresh z-order RapidLoss
+    // must reset pidChurns cleanly WITHOUT canceling the unexpired z-order cooldown.
+    TrayHostYieldPolicy stalePidThenLoss;
+    ULONGLONG st = 1000;
+    EXPECT_FALSE(stalePidThenLoss.OnShellPid(600, false, false, st));
+    st += 60000;
+    for (int i = 0; i < TrayHostYieldPolicy::kRapidLossLimit - 1; ++i, st += TrayHostYieldPolicy::kLossSampleMs)
+        EXPECT_TRUE(stalePidThenLoss.OnExplorerFirst(st, zNewly));
+    EXPECT_FALSE(stalePidThenLoss.OnExplorerFirst(st, zNewly));
+    ASSERT_EQ(stalePidThenLoss.Reason(), TrayHostYieldReason::RapidLoss);
+    const ULONGLONG staleDeadline = st + 10000;
+    EXPECT_EQ(stalePidThenLoss.retryAt, staleDeadline);
+    EXPECT_FALSE(stalePidThenLoss.OnShellPid(0, false, false, st + 500));
+    EXPECT_FALSE(stalePidThenLoss.OnShellPid(601, false, false, st + 1000));
+    EXPECT_EQ(stalePidThenLoss.pidChurns, 0);
+    EXPECT_EQ(stalePidThenLoss.Reason(), TrayHostYieldReason::RapidLoss) << "stablePeriod since old PID must not cancel unexpired z-order RapidLoss";
+    EXPECT_EQ(stalePidThenLoss.retryAt, staleDeadline);
+
+    // After >= 30 s stability, rapid churn counter resets cleanly.
+    t += 55000;
+    EXPECT_TRUE(policy.OnShellPid(400, false, false, t));
+    EXPECT_EQ(policy.pidChurns, 0);
+    EXPECT_EQ(policy.Reason(), TrayHostYieldReason::None);
+}
+
 } // namespace

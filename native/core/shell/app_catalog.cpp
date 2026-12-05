@@ -25,7 +25,7 @@ namespace {
 
 std::wstring Fold(const std::wstring& s) { return FoldCatalogText(s); }
 
-bool IsPath(const std::wstring& id) { return IsCatalogDrivePath(id); }
+bool IsPath(const std::wstring& id) { return IsCatalogFilesystemPath(id); }
 
 std::wstring PropString(IShellItem2* item, const PROPERTYKEY& key)
 {

@@ -921,17 +921,28 @@ bool Bar::ShowOwnWindowsToCapture(bool visible)
 void Bar::RenderThread()
 {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    int consecutiveRetries = 0;
     while (WaitForSingleObject(quit_, 0) == WAIT_TIMEOUT) {
+        const ULONGLONG startedAt = GetTickCount64();
         SessionEnd end = SessionEnd::Retry;
         try {
             end = RenderSession();
         } catch (const winrt::hresult_error& e) {
-            Log(L"render: 0x%08X %s; rebuilding in 1 s", static_cast<unsigned>(e.code()), e.message().c_str());
+            const DWORD delayMs = static_cast<DWORD>(CapturePolicy::RenderRetryDelayMs(consecutiveRetries + 1));
+            Log(L"render: 0x%08X %s; rebuilding in %lu ms", static_cast<unsigned>(e.code()), e.message().c_str(), delayMs);
         }
-        if (end == SessionEnd::Retry)
+        if (end == SessionEnd::Retry) {
             NotifyGenieDeviceLost();
-        if (end == SessionEnd::Exit || (end == SessionEnd::Retry && WaitForSingleObject(quit_, 1000) != WAIT_TIMEOUT))
-            break;
+            const ULONGLONG ranMs = GetTickCount64() - startedAt;
+            consecutiveRetries = ranMs >= 10000 ? 1 : std::min(consecutiveRetries + 1, 10);
+            const DWORD delayMs = static_cast<DWORD>(CapturePolicy::RenderRetryDelayMs(consecutiveRetries));
+            if (WaitForSingleObject(quit_, delayMs) != WAIT_TIMEOUT)
+                break;
+        } else {
+            consecutiveRetries = 0;
+            if (end == SessionEnd::Exit)
+                break;
+        }
     }
     winrt::uninit_apartment();
 }

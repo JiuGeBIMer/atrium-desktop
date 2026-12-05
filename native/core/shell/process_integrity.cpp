@@ -38,6 +38,23 @@ template<class T> bool QueryTokenPod(HANDLE token, TOKEN_INFORMATION_CLASS infoC
     return GetTokenInformation(token, infoClass, &out, size, &size) != FALSE && size == sizeof(T);
 }
 
+bool QueryTokenBool(HANDLE token, TOKEN_INFORMATION_CLASS infoClass, bool& out)
+{
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    if (GetTokenInformation(token, infoClass, &value, size, &size) == FALSE)
+        return false;
+    if (size == sizeof(BYTE)) {
+        out = static_cast<BYTE>(value & 0xFF) != 0;
+        return true;
+    }
+    if (size == sizeof(DWORD)) {
+        out = value != 0;
+        return true;
+    }
+    return false;
+}
+
 DWORD ReadTokenIntegrityRid(HANDLE token, DWORD* errorOut)
 {
     std::vector<BYTE> buffer;
@@ -68,6 +85,64 @@ std::wstring ReadTokenUserSid(HANDLE token)
 }
 
 bool SameCreationTime(const FILETIME& a, const FILETIME& b) { return a.dwLowDateTime == b.dwLowDateTime && a.dwHighDateTime == b.dwHighDateTime; }
+
+const TOKEN_GROUPS* TokenGroupsView(const std::vector<BYTE>& buffer)
+{
+    if (buffer.size() < sizeof(DWORD))
+        return nullptr;
+    return reinterpret_cast<const TOKEN_GROUPS*>(buffer.data());
+}
+
+const TOKEN_USER* TokenUserView(const std::vector<BYTE>& buffer)
+{
+    if (buffer.size() < sizeof(TOKEN_USER))
+        return nullptr;
+    return reinterpret_cast<const TOKEN_USER*>(buffer.data());
+}
+
+bool UserSidMatchesAndNotDenyOnly(const TOKEN_USER* callerUser, const TOKEN_USER* targetUser)
+{
+    if (!callerUser || !targetUser || !callerUser->User.Sid || !targetUser->User.Sid || EqualSid(callerUser->User.Sid, targetUser->User.Sid) == FALSE)
+        return false;
+    return (callerUser->User.Attributes & SE_GROUP_USE_FOR_DENY_ONLY) == 0 || (targetUser->User.Attributes & SE_GROUP_USE_FOR_DENY_ONLY) != 0;
+}
+
+const TOKEN_PRIVILEGES* TokenPrivilegesView(const std::vector<BYTE>& buffer)
+{
+    if (buffer.size() < sizeof(DWORD))
+        return nullptr;
+    return reinterpret_cast<const TOKEN_PRIVILEGES*>(buffer.data());
+}
+
+bool TokenHasEnabledGroup(const TOKEN_GROUPS* groups, PSID sid)
+{
+    for (DWORD j = 0; j < groups->GroupCount; ++j) {
+        const SID_AND_ATTRIBUTES& cg = groups->Groups[j];
+        if ((cg.Attributes & SE_GROUP_ENABLED) != 0 && (cg.Attributes & SE_GROUP_USE_FOR_DENY_ONLY) == 0 && cg.Sid && EqualSid(cg.Sid, sid) != FALSE)
+            return true;
+    }
+    return false;
+}
+
+bool TokenHasDenyOnlyGroup(const TOKEN_GROUPS* groups, PSID sid)
+{
+    for (DWORD i = 0; i < groups->GroupCount; ++i) {
+        const SID_AND_ATTRIBUTES& tg = groups->Groups[i];
+        if ((tg.Attributes & SE_GROUP_USE_FOR_DENY_ONLY) != 0 && tg.Sid && EqualSid(tg.Sid, sid) != FALSE)
+            return true;
+    }
+    return false;
+}
+
+bool TokenSubsumesPrivilege(const TOKEN_PRIVILEGES* callerPrivs, const LUID_AND_ATTRIBUTES& tp)
+{
+    for (DWORD j = 0; j < callerPrivs->PrivilegeCount; ++j) {
+        const LUID_AND_ATTRIBUTES& cp = callerPrivs->Privileges[j];
+        if (cp.Luid.LowPart == tp.Luid.LowPart && cp.Luid.HighPart == tp.Luid.HighPart)
+            return (tp.Attributes & SE_PRIVILEGE_ENABLED) == 0 || (cp.Attributes & SE_PRIVILEGE_ENABLED) != 0;
+    }
+    return false;
+}
 
 std::mutex g_shellCacheMutex;
 ShellProcessIdentity g_shellCache;
@@ -158,6 +233,61 @@ bool WindowHasHigherIntegrity(HWND window)
     return IsHigherIntegrityRid(SelfIntegrityRid(), targetRid);
 }
 
+bool IsTokenRestrictedOrFiltered(HANDLE token)
+{
+    if (!token)
+        return true;
+    if (IsTokenRestricted(token) != FALSE)
+        return true;
+    bool hasRestrictions = false;
+    if (!QueryTokenBool(token, TokenHasRestrictions, hasRestrictions))
+        return true; // Fail closed if token restrictions cannot be queried.
+    return hasRestrictions;
+}
+
+bool CallerTokenSubsumesTarget(HANDLE callerToken, HANDLE targetToken)
+{
+    if (!callerToken || !targetToken || IsTokenRestricted(callerToken) != FALSE)
+        return false;
+    bool callerHasRestrictions = false;
+    bool targetHasRestrictions = false;
+    if (!QueryTokenBool(callerToken, TokenHasRestrictions, callerHasRestrictions) || !QueryTokenBool(targetToken, TokenHasRestrictions, targetHasRestrictions))
+        return false;
+    if (callerHasRestrictions && !targetHasRestrictions)
+        return false;
+    std::vector<BYTE> callerUserBuf, targetUserBuf, callerGroupBuf, targetGroupBuf, callerPrivBuf, targetPrivBuf;
+    if (!QueryTokenBuffer(callerToken, TokenUser, callerUserBuf) || !QueryTokenBuffer(targetToken, TokenUser, targetUserBuf) ||
+        !QueryTokenBuffer(callerToken, TokenGroups, callerGroupBuf) || !QueryTokenBuffer(targetToken, TokenGroups, targetGroupBuf) ||
+        !QueryTokenBuffer(callerToken, TokenPrivileges, callerPrivBuf) || !QueryTokenBuffer(targetToken, TokenPrivileges, targetPrivBuf))
+        return false;
+    if (!UserSidMatchesAndNotDenyOnly(TokenUserView(callerUserBuf), TokenUserView(targetUserBuf)))
+        return false;
+    const TOKEN_GROUPS* callerGroups = TokenGroupsView(callerGroupBuf);
+    const TOKEN_GROUPS* targetGroups = TokenGroupsView(targetGroupBuf);
+    const TOKEN_PRIVILEGES* callerPrivs = TokenPrivilegesView(callerPrivBuf);
+    const TOKEN_PRIVILEGES* targetPrivs = TokenPrivilegesView(targetPrivBuf);
+    if (!callerGroups || !targetGroups || !callerPrivs || !targetPrivs)
+        return false;
+
+    for (DWORD i = 0; i < targetGroups->GroupCount; ++i) {
+        const SID_AND_ATTRIBUTES& tg = targetGroups->Groups[i];
+        if ((tg.Attributes & SE_GROUP_ENABLED) != 0 && (tg.Attributes & SE_GROUP_USE_FOR_DENY_ONLY) == 0 && tg.Sid &&
+            !TokenHasEnabledGroup(callerGroups, tg.Sid))
+            return false;
+    }
+    // Deny-only SIDs on the caller (including logon SID or SidsToDisable) must also be deny-only on the target.
+    for (DWORD j = 0; j < callerGroups->GroupCount; ++j) {
+        const SID_AND_ATTRIBUTES& cg = callerGroups->Groups[j];
+        if ((cg.Attributes & SE_GROUP_USE_FOR_DENY_ONLY) != 0 && cg.Sid && !TokenHasDenyOnlyGroup(targetGroups, cg.Sid))
+            return false;
+    }
+    for (DWORD i = 0; i < targetPrivs->PrivilegeCount; ++i) {
+        if (!TokenSubsumesPrivilege(callerPrivs, targetPrivs->Privileges[i]))
+            return false;
+    }
+    return true;
+}
+
 ProcessSecurityContext QueryProcessSecurityContext(HANDLE process, DWORD* errorOut)
 {
     if (errorOut)
@@ -191,7 +321,14 @@ ProcessSecurityContext QueryProcessSecurityContext(HANDLE process, DWORD* errorO
     DWORD appContainer = 0;
     if (QueryTokenPod(token.handle, TokenIsAppContainer, appContainer))
         ctx.isAppContainer = appContainer != 0;
-    ctx.isRestricted = IsTokenRestricted(token.handle) != FALSE;
+    const bool restrictedSids = IsTokenRestricted(token.handle) != FALSE;
+    bool hasRestrictions = false;
+    const bool gotRestrictions = QueryTokenBool(token.handle, TokenHasRestrictions, hasRestrictions);
+    TOKEN_ELEVATION_TYPE elevType = TokenElevationTypeDefault;
+    const bool gotElevType = QueryTokenPod(token.handle, TokenElevationType, elevType);
+    const bool uacLimited = !restrictedSids && gotRestrictions && hasRestrictions && gotElevType && elevType == TokenElevationTypeLimited && !ctx.isElevated;
+    ctx.isUacLimitedFiltered = uacLimited;
+    ctx.isRestricted = restrictedSids || !gotRestrictions || (hasRestrictions && !uacLimited);
     ctx.valid = ctx.integrityRid != 0 && !ctx.userSid.empty();
     return ctx;
 }

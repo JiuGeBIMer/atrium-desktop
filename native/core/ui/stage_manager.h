@@ -213,6 +213,7 @@ private:
     void PruneSurfaceCaches();
     void RecordActiveIconKeys();
     bool IsHigherIntegrity(HWND window, const std::wstring& appKey);
+    static bool IsAuxiliaryUpdaterWindow(HWND window);
     void ReleaseUp();          // the stage's windows get their own minimize animation back
     bool AdoptMinimized();     // the stage's apps whose windows were all minimized go to the strip
     bool CollectAdoptedForTask(const TaskItem& t, ULONGLONG now, std::unordered_map<HWND, RECT>& up, std::vector<HWND>& flyIn);

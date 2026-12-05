@@ -26,7 +26,10 @@ std::wstring Str(const json::JsonObject& o, const wchar_t* key)
     return o.HasKey(key) && o.GetNamedValue(key).ValueType() == json::JsonValueType::String ? std::wstring(o.GetNamedString(key)) : std::wstring();
 }
 
-bool ContainsId(const std::vector<std::wstring>& list, std::wstring_view id) { return std::ranges::find(list, id) != list.end(); }
+bool ContainsId(const std::vector<std::wstring>& list, std::wstring_view id)
+{
+    return std::ranges::any_of(list, [&](const std::wstring& existing) { return SameLaunchpadId(existing, id); });
+}
 
 void SanitizeFolders(std::vector<LaunchpadFolder>& list, std::vector<std::wstring>& seenFolderIds, const std::vector<std::wstring>& hidden)
 {
@@ -163,6 +166,16 @@ void LaunchpadLayout::Clamp()
             cleanHidden.push_back(std::move(id));
     hidden = std::move(cleanHidden);
 
+    std::vector<LaunchpadCustomApp> cleanCustom;
+    for (LaunchpadCustomApp& app : customApps) {
+        if (app.path.empty() || cleanCustom.size() >= 256)
+            continue;
+        if (std::ranges::any_of(cleanCustom, [&](const LaunchpadCustomApp& o) { return SameLaunchpadId(o.path, app.path); }))
+            continue;
+        cleanCustom.push_back(std::move(app));
+    }
+    customApps = std::move(cleanCustom);
+
     std::vector<std::wstring> seenFolderIds;
     SanitizeFolders(folders, seenFolderIds, hidden);
     SanitizeOrder(order, hidden);
@@ -193,6 +206,16 @@ bool ParseLaunchpadLayoutJson(std::wstring_view text, LaunchpadLayout& layout)
     ReadStringArray(o, L"order", layout.order, 4096);
     ReadFoldersArray(o, L"folders", layout.folders, 512);
     ReadStringArray(o, L"hidden", layout.hidden, 4096);
+    if (o.HasKey(L"customApps") && o.GetNamedValue(L"customApps").ValueType() == json::JsonValueType::Array) {
+        for (const auto& v : o.GetNamedArray(L"customApps")) {
+            if (v.ValueType() != json::JsonValueType::Object || layout.customApps.size() >= 256)
+                continue;
+            const auto ao = v.GetObject();
+            LaunchpadCustomApp app{Str(ao, L"path"), Str(ao, L"name"), Str(ao, L"target"), Str(ao, L"args"), Str(ao, L"aumid"), Str(ao, L"workDir")};
+            if (!app.path.empty())
+                layout.customApps.push_back(std::move(app));
+        }
+    }
     if (o.HasKey(L"categories") && o.GetNamedValue(L"categories").ValueType() == json::JsonValueType::Array) {
         layout.categoriesInitialized = true;
         for (const auto& v : o.GetNamedArray(L"categories")) {
@@ -219,6 +242,25 @@ std::wstring SerializeLaunchpadLayoutJson(const LaunchpadLayout& layout)
         o.SetNamedValue(L"folders", MakeFoldersArray(layout.folders));
     if (!layout.hidden.empty())
         o.SetNamedValue(L"hidden", MakeStringArray(layout.hidden));
+    if (!layout.customApps.empty()) {
+        json::JsonArray custom;
+        for (const LaunchpadCustomApp& app : layout.customApps) {
+            json::JsonObject ao;
+            ao.SetNamedValue(L"path", json::JsonValue::CreateStringValue(app.path));
+            if (!app.name.empty())
+                ao.SetNamedValue(L"name", json::JsonValue::CreateStringValue(app.name));
+            if (!app.target.empty() && !SameLaunchpadId(app.target, app.path))
+                ao.SetNamedValue(L"target", json::JsonValue::CreateStringValue(app.target));
+            if (!app.args.empty())
+                ao.SetNamedValue(L"args", json::JsonValue::CreateStringValue(app.args));
+            if (!app.aumid.empty())
+                ao.SetNamedValue(L"aumid", json::JsonValue::CreateStringValue(app.aumid));
+            if (!app.workDir.empty())
+                ao.SetNamedValue(L"workDir", json::JsonValue::CreateStringValue(app.workDir));
+            custom.Append(ao);
+        }
+        o.SetNamedValue(L"customApps", custom);
+    }
     if (layout.categoriesInitialized || !layout.categories.empty()) {
         json::JsonArray cats;
         for (const LaunchpadCategory& c : layout.categories) {

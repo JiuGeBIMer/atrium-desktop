@@ -271,7 +271,10 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
         const RECT beforeRect = monitor_;
         const float beforeScale = scale_;
         const BarEdge beforeEdge = edge_;
-        Relayout();
+        if (w == 1)
+            RefreshDisplays();
+        else
+            Relayout();
         if (beforeMon &&
             (hmonitor_ != beforeMon || !EqualRect(&monitor_, &beforeRect) || scale_ != beforeScale || edge_ != beforeEdge || settings_.taskbarApps != L"all"))
             GuardStacking(L"display");

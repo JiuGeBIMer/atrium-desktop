@@ -559,11 +559,15 @@ std::wstring ClassifyLaunchpadPreset(const CatalogApp& app, std::wstring_view st
 
 bool AppInLaunchpadCategory(const CatalogApp& app, std::wstring_view startFolder, const LaunchpadCategory& cat)
 {
-    if (!app.id.empty() && std::ranges::find(cat.pinned, app.id) != cat.pinned.end())
+    const std::wstring normId = NormalizeCatalogPath(app.id);
+    auto hasNorm = [&](const std::vector<std::wstring>& ids) {
+        return !normId.empty() && std::ranges::any_of(ids, [&](const std::wstring& id) { return NormalizeCatalogPath(id) == normId; });
+    };
+    if (hasNorm(cat.pinned))
         return true;
     if (cat.preset.empty())
         return false;
-    if (!app.id.empty() && std::ranges::find(cat.excluded, app.id) != cat.excluded.end())
+    if (hasNorm(cat.excluded))
         return false;
     return ClassifyLaunchpadPreset(app, startFolder) == cat.preset;
 }

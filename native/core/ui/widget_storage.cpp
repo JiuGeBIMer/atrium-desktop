@@ -298,6 +298,10 @@ bool DesktopWidgets::FromRight(int col, WidgetSize size) const { return 2 * Visu
 
 RECT DesktopWidgets::CellRect(int col, int row, WidgetSize size) const
 {
+    const int maxCol = std::max(0, Cols() - WidgetCols(size));
+    const int maxRow = std::max(0, Rows() - WidgetRows(size));
+    col = std::clamp(col, 0, maxCol);
+    row = std::clamp(row, 0, maxRow);
     RECT wa = WorkArea();
     float s = Scale();
     const float step = kWidgetCell + kWidgetGap;
@@ -314,8 +318,8 @@ bool DesktopWidgets::Fits(int col, int row, WidgetSize size, const Widget* excep
     if (col < 0 || row < 0 || col + WidgetCols(size) > Cols() || row + WidgetRows(size) > Rows())
         return false;
     return std::ranges::none_of(widgets_, [&](const auto& w) {
-        return w.get() != except && col < w->col + WidgetCols(w->size) && w->col < col + WidgetCols(size) && row < w->row + WidgetRows(w->size) &&
-               w->row < row + WidgetRows(size);
+        return w.get() != except && !w->overflowHidden && col < w->col + WidgetCols(w->size) && w->col < col + WidgetCols(size) &&
+               row < w->row + WidgetRows(w->size) && w->row < row + WidgetRows(size);
     });
 }
 
@@ -342,9 +346,11 @@ bool DesktopWidgets::AddLoadedWidget(WidgetKind kind, WidgetSize size, int col, 
 {
     if (!WidgetSupports(kind, size))
         size = WidgetSize::Small;
-    if (!Fits(col, row, size, nullptr) && !FreeCellNear(float(col), float(row), size, nullptr, col, row))
-        return false; // no room left on this screen
-    Create(kind, size, col, row).content = content;
+    Widget& w = Create(kind, size, col, row);
+    w.savedCol = col;
+    w.savedRow = row;
+    w.overflowHidden = false;
+    w.content = content;
     return true;
 }
 
@@ -361,10 +367,10 @@ bool DesktopWidgets::LoadFromJson(const std::wstring& text)
         if (!ParseKind(std::wstring(e.GetNamedString(L"kind", L"")), k))
             continue;
         WidgetContent content = ParseWidgetContent(e);
-        if (!AddLoadedWidget(k, ParseSize(std::wstring(e.GetNamedString(L"size", L"small"))), int(e.GetNamedNumber(L"col", 0)),
-                             int(e.GetNamedNumber(L"row", 0)), content))
-            unplaced_.emplace_back(e.Stringify());
+        AddLoadedWidget(k, ParseSize(std::wstring(e.GetNamedString(L"size", L"small"))), int(e.GetNamedNumber(L"col", 0)), int(e.GetNamedNumber(L"row", 0)),
+                        content);
     }
+    RefitToGrid(false);
     return true;
 }
 
@@ -375,12 +381,12 @@ void DesktopWidgets::LoadDefaults()
     AddLoadedWidget(WidgetKind::Battery, WidgetSize::Small, 1, 0, {});
     AddLoadedWidget(WidgetKind::Calendar, WidgetSize::Medium, 0, 1, {});
     AddLoadedWidget(WidgetKind::Clock, WidgetSize::Medium, 0, 2, {});
+    RefitToGrid(false);
 }
 
 void DesktopWidgets::Load()
 {
     widgets_.clear();
-    unplaced_.clear();
     std::wstring text = ReadTextFile(LayoutPath());
     bool read = false;
     if (!text.empty()) {
@@ -396,10 +402,7 @@ void DesktopWidgets::Save() const
 {
     json::JsonArray list;
     for (const auto& w : widgets_)
-        list.Append(SerializeWidget(w->kind, w->size, w->col, w->row, w->content));
-    for (const auto& s : unplaced_)
-        if (json::JsonObject e{nullptr}; json::JsonObject::TryParse(s, e))
-            list.Append(e);
+        list.Append(SerializeWidget(w->kind, w->size, w->savedCol, w->savedRow, w->content));
     json::JsonObject o;
     o.SetNamedValue(L"widgets", list);
     if (!WriteTextFile(LayoutPath(), std::wstring(o.Stringify())))

@@ -145,6 +145,8 @@ bool SenderInFront(const SeenToast& toast, const std::vector<ForegroundApp>& rec
 struct PollOutcome {
     bool changed = false;
     bool hasActiveToast = false;
+    bool accessLost = false;
+    wunm::UserNotificationListenerAccessStatus accessStatus = wunm::UserNotificationListenerAccessStatus::Allowed;
 };
 
 PollOutcome PollOnce(const wunm::UserNotificationListener& listener, HWND notify, UINT msg, std::map<uint32_t, SeenToast>& seen, bool first, bool notifyAlways,
@@ -153,6 +155,11 @@ PollOutcome PollOnce(const wunm::UserNotificationListener& listener, HWND notify
     if (notifyAlways) // only kept cards need to know who was in front
         RecordForegroundApp(recentForeground, GetTickCount64());
     auto list = listener.GetNotificationsAsync(wun::NotificationKinds::Toast).get();
+    if (list.Size() == 0) {
+        const auto nowAccess = listener.GetAccessStatus();
+        if (nowAccess != wunm::UserNotificationListenerAccessStatus::Allowed)
+            return {false, false, true, nowAccess};
+    }
     std::map<uint32_t, SeenToast> now;
     const auto clock = winrt::clock::now();
     bool changed = false;
@@ -322,15 +329,19 @@ private:
 
 class ListenerRunner {
 public:
-    ListenerRunner(wunm::UserNotificationListener listener, HWND notify, UINT msg, HANDLE wake, const std::atomic<bool>& stop, const std::atomic<bool>& always)
+    ListenerRunner(wunm::UserNotificationListener listener, HWND notify, UINT msg, UINT accessMsg, HANDLE wake, std::atomic<bool>& accessAllowed,
+                   const std::atomic<bool>& stop, const std::atomic<bool>& always)
         : listener_(std::move(listener)),
           notify_(notify),
           msg_(msg),
+          accessMsg_(accessMsg),
           wake_(wake),
+          accessAllowed_(accessAllowed),
           stop_(stop),
           always_(always),
           access_(listener_.GetAccessStatus())
     {
+        PublishAccess(access_ == wunm::UserNotificationListenerAccessStatus::Allowed);
         const bool initialWatch = access_ == wunm::UserNotificationListenerAccessStatus::Allowed && watcher_.Open();
         if (access_ != wunm::UserNotificationListenerAccessStatus::Allowed)
             Log(L"listener: access %s, not mirroring Windows notifications", AccessName(access_));
@@ -384,6 +395,7 @@ private:
             }
             if (access_ == wunm::UserNotificationListenerAccessStatus::Allowed) {
                 Log(L"listener: access Allowed");
+                PublishAccess(true);
                 first_ = true;
                 lastPollAt_ = 0;
                 if (watcher_.Open())
@@ -394,12 +406,34 @@ private:
         WaitForSingleObject(wake_, kWpnDeniedRetryMs);
     }
 
+    void HandleAccessLost(wunm::UserNotificationListenerAccessStatus nowAccess)
+    {
+        Log(L"listener: access %s", AccessName(nowAccess));
+        access_ = nowAccess;
+        PublishAccess(false);
+        lastAccessCheckAt_ = GetTickCount64();
+        watcher_.Close();
+        seen_.clear();
+        recentForeground_.clear();
+        hasActiveToast_ = false;
+        dirState_ = {};
+        first_ = true;
+    }
+
     void ExecutePoll(bool triggeredByDir)
     {
         const bool wasRescan = dirState_.pendingRescan;
         dirState_ = {};
         try {
+            if (const auto nowAccess = listener_.GetAccessStatus(); nowAccess != wunm::UserNotificationListenerAccessStatus::Allowed) {
+                HandleAccessLost(nowAccess);
+                return;
+            }
             const PollOutcome outcome = PollOnce(listener_, notify_, msg_, seen_, first_, always_.load(std::memory_order_relaxed), recentForeground_, posted_);
+            if (outcome.accessLost) {
+                HandleAccessLost(outcome.accessStatus);
+                return;
+            }
             first_ = false;
             failures_ = 0;
             hasActiveToast_ = outcome.hasActiveToast;
@@ -422,15 +456,10 @@ private:
                 return;
             Log(L"listener: access %s", AccessName(nowAccess));
             access_ = nowAccess;
+            PublishAccess(access_ == wunm::UserNotificationListenerAccessStatus::Allowed);
             lastAccessCheckAt_ = lastPollAt_;
-            if (access_ != wunm::UserNotificationListenerAccessStatus::Allowed) {
-                watcher_.Close();
-                seen_.clear();
-                recentForeground_.clear();
-                hasActiveToast_ = false;
-                dirState_ = {};
-                first_ = true;
-            }
+            if (access_ != wunm::UserNotificationListenerAccessStatus::Allowed)
+                HandleAccessLost(nowAccess);
         } catch (const winrt::hresult_error&) {
         }
     }
@@ -447,10 +476,19 @@ private:
             ApplyWpnWatchConsume(dirState_, watcher_.ConsumeChanged(), GetTickCount64(), suppressDirUntil_);
     }
 
+    void PublishAccess(bool allowed)
+    {
+        accessAllowed_.store(allowed, std::memory_order_release);
+        if (accessMsg_ && notify_)
+            PostMessageW(notify_, accessMsg_, allowed ? 1 : 0, 0);
+    }
+
     wunm::UserNotificationListener listener_;
     HWND notify_;
     UINT msg_;
+    UINT accessMsg_;
     HANDLE wake_;
+    std::atomic<bool>& accessAllowed_;
     const std::atomic<bool>& stop_;
     const std::atomic<bool>& always_;
     wunm::UserNotificationListenerAccessStatus access_;
@@ -483,7 +521,11 @@ std::vector<Notice> DiffGoneToasts(const std::map<uint32_t, SeenToast>& seen, co
     return out;
 }
 
-NotificationListener::NotificationListener(HWND notify, UINT msg) : notify_(notify), msg_(msg), wake_(CreateEventW(nullptr, TRUE, FALSE, nullptr))
+NotificationListener::NotificationListener(HWND notify, UINT msg, UINT accessMsg)
+    : notify_(notify),
+      msg_(msg),
+      accessMsg_(accessMsg),
+      wake_(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 {
     thread_ = std::thread([this] { Run(); });
 }
@@ -500,7 +542,7 @@ void NotificationListener::Run()
 {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
     try {
-        ListenerRunner(wunm::UserNotificationListener::Current(), notify_, msg_, wake_, stop_, always_).Run();
+        ListenerRunner(wunm::UserNotificationListener::Current(), notify_, msg_, accessMsg_, wake_, accessAllowed_, stop_, always_).Run();
     } catch (const winrt::hresult_error& e) {
         Log(L"listener: unavailable 0x%08X", unsigned(e.code()));
     }

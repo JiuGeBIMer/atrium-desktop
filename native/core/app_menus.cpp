@@ -254,6 +254,7 @@ void LaunchShellAsync(std::wstring verb, std::wstring file, std::wstring args, s
     req.parameters = std::move(args);
     req.workingDirectory = std::move(dir);
     req.noAsync = true;
+    req.preferExplorerShell = !req.target.empty() && (req.kind != LaunchTargetKind::AppUserModelId || req.parameters.empty());
     ShellLaunchAsync(std::move(req));
 }
 

@@ -4,6 +4,8 @@
 #include "log.h"
 #include "shell/displays.h"
 #include "shell/process_integrity.h"
+#include "shell/task_rules.h"
+#include "win32_path.h"
 
 #include <dwmapi.h>
 
@@ -33,6 +35,16 @@ void PruneStringSet(std::unordered_set<std::wstring>& issued, const std::unorder
 }
 
 } // namespace
+
+bool StageManager::IsAuxiliaryUpdaterWindow(HWND w)
+{
+    if (!w)
+        return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    const std::wstring exe = ProcessImagePath(pid);
+    return !exe.empty() && IsStageUpdaterStem(FileStem(NormalizePathLower(exe)));
+}
 
 void StageManager::CollectEntryIconKeys(const std::vector<std::wstring>& keys, int iconPx, size_t maxIcons, std::unordered_set<std::wstring>& out)
 {
@@ -167,7 +179,7 @@ void StageManager::ParkReplacedWindows(const Set& keys, Set& left, Set& others)
         // game comes back to its screen mode first, and flashes up before it goes.
         for (auto h = t.windows.rbegin(); h != t.windows.rend(); ++h) {
             if (ShouldParkStageWindow(parked_.contains(*h), IsWindowVisible(*h) != FALSE, IsIconic(*h) != FALSE, OnMonitor(*h, monitor_), Transient(*h),
-                                      FillsScreen(*h), IsWindowEnabled(*h) != FALSE)) {
+                                      FillsScreen(*h), IsWindowEnabled(*h) != FALSE, IsAuxiliaryUpdaterWindow(*h))) {
                 Park(*h, t.key);
                 any = true;
             }

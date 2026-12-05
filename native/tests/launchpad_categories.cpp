@@ -1,3 +1,5 @@
+#include "shell/app_catalog.h"
+#include "shell/app_catalog_rules.h"
 #include "shell/launchpad_categories.h"
 #include "shell/launchpad_order.h"
 
@@ -270,6 +272,106 @@ TEST(LaunchpadCategoriesTest, CategoriesLayoutPersistenceAndClamp)
     ASSERT_TRUE(parsed.categories[0].folders.size() == 1 && parsed.categories[0].folders[0].name == L"OfficeF") << "round-trip preserves per-category folders";
     EXPECT_TRUE(parsed.categories[0].pinned == c0.pinned && parsed.categories[0].excluded == c0.excluded) << "round-trip preserves pinned and excluded";
     EXPECT_TRUE(parsed.categories[1].id == L"cat:3" && parsed.categories[1].name == L"Custom") << "round-trip preserves custom category metadata";
+
+    // customApps round-trip, case-insensitive deduplication, and empty omission.
+    EXPECT_EQ(json.find(L"customApps"), std::wstring::npos) << "empty customApps omitted from serialized JSON";
+    l.customApps = {
+        {L"D:\\Portable\\MyApp.exe", L"My App"},
+        {L"d:\\portable\\myapp.exe", L"Duplicate"},
+        {L"", L"EmptyPathDropped"},
+        {L"D:\\Portable\\Tool.lnk", L"Tool"},
+    };
+    l.Clamp();
+    ASSERT_EQ(l.customApps.size(), 2u);
+    const std::wstring customJson = SerializeLaunchpadLayoutJson(l);
+    LaunchpadLayout customParsed;
+    ASSERT_TRUE(ParseLaunchpadLayoutJson(customJson, customParsed));
+    ASSERT_EQ(customParsed.customApps.size(), 2u);
+    EXPECT_EQ(customParsed.customApps[0].path, L"D:\\Portable\\MyApp.exe");
+    EXPECT_EQ(customParsed.customApps[0].name, L"My App");
+    EXPECT_EQ(customParsed.customApps[1].path, L"D:\\Portable\\Tool.lnk");
+    EXPECT_EQ(customParsed.customApps[1].name, L"Tool");
+
+    // Slash/case normalization, malformed customApps entries, omitted empty "name", and 256-entry cap.
+    LaunchpadLayout slashCase;
+    slashCase.hidden = {L"D:\\Apps\\Hidden.exe"};
+    slashCase.customApps = {
+        {L"D:/Portable/SlashTool.exe", L""},
+        {L"d:\\portable\\slashtool.exe", L"DupDifferentSlash"},
+    };
+    slashCase.order = {L"d:/apps/hidden.exe", L"D:\\Apps\\Visible.exe", L"d:/apps/visible.exe"};
+    slashCase.Clamp();
+    ASSERT_EQ(slashCase.customApps.size(), 1u) << "customApps dedup treats / and \\ as equivalent";
+    EXPECT_EQ(slashCase.order, (std::vector<std::wstring>{L"D:\\Apps\\Visible.exe"})) << "SanitizeOrder folds case and slashes";
+    const std::wstring noNameJson = SerializeLaunchpadLayoutJson(slashCase);
+    EXPECT_EQ(noNameJson.find(L"\"name\""), std::wstring::npos) << "empty custom app name is omitted from JSON";
+
+    LaunchpadLayout malformed;
+    const std::wstring badJson = LR"({"order":[],"customApps":[123,{"name":"MissingPath"},{"path":42},{"path":"C:\\Ok\\App.exe","name":99}]})";
+    EXPECT_TRUE(ParseLaunchpadLayoutJson(badJson, malformed));
+    ASSERT_EQ(malformed.customApps.size(), 1u);
+    EXPECT_EQ(malformed.customApps[0].path, L"C:\\Ok\\App.exe");
+    EXPECT_TRUE(malformed.customApps[0].name.empty());
+
+    EXPECT_TRUE(ParseLaunchpadLayoutJson(LR"({"order":[],"customApps":"not-an-array"})", malformed));
+    EXPECT_TRUE(malformed.customApps.empty());
+
+    LaunchpadLayout maxCustom;
+    for (int i = 0; i < 270; ++i)
+        maxCustom.customApps.push_back({L"C:\\Custom\\App" + std::to_wstring(i) + L".exe", L""});
+    maxCustom.Clamp();
+    EXPECT_EQ(maxCustom.customApps.size(), 256u) << "Clamp caps customApps at 256 entries";
+}
+
+TEST(LaunchpadCategoriesTest, BuildCustomCatalogAppFormats)
+{
+    const CatalogApp exeApp = BuildCustomCatalogApp(L"C:\\Portable\\FastCopy.exe");
+    EXPECT_EQ(exeApp.id, L"C:\\Portable\\FastCopy.exe");
+    EXPECT_EQ(exeApp.target, L"C:\\Portable\\FastCopy.exe");
+    EXPECT_EQ(exeApp.name, L"FastCopy");
+    EXPECT_FALSE(exeApp.searchOnly);
+
+    const CatalogApp scriptApp = BuildCustomCatalogApp(L"D:\\Scripts\\launch.bat");
+    EXPECT_EQ(scriptApp.name, L"launch");
+    EXPECT_EQ(scriptApp.target, L"D:\\Scripts\\launch.bat");
+
+    const CatalogApp overrideApp = BuildCustomCatalogApp(L"D:\\Tools\\tool.cmd", L"Custom Tool");
+    EXPECT_EQ(overrideApp.name, L"Custom Tool");
+
+    const CatalogApp dotFileApp = BuildCustomCatalogApp(L"D:\\Tools\\.hidden");
+    EXPECT_EQ(dotFileApp.name, L".hidden");
+    EXPECT_EQ(dotFileApp.target, L"D:\\Tools\\.hidden");
+
+    const CatalogApp cachedUnc = BuildCachedCustomCatalogApp(L"\\\\fileserver\\Share\\Portable.exe");
+    EXPECT_EQ(cachedUnc.id, L"\\\\fileserver\\Share\\Portable.exe");
+    EXPECT_EQ(cachedUnc.name, L"Portable");
+    const CatalogLaunchSpec uncSpec = BuildCatalogLaunchSpec(cachedUnc);
+    EXPECT_TRUE(uncSpec.isExecutable) << "UNC path launches as filesystem executable rather than shell:AppsFolder";
+    EXPECT_EQ(uncSpec.target, L"\\\\fileserver\\Share\\Portable.exe");
+    EXPECT_EQ(uncSpec.workingDirectory, L"\\\\fileserver\\Share");
+
+    // Category pin/exclusion matching + resolved custom .lnk identity round-trip for Stage Manager.
+    const LaunchpadCategory cat{L"cat:1", L"office", L"Office", {}, {}, {L"d:/portable/myapp.exe"}, {L"D:\\Program Files\\Word\\winword.exe"}};
+    const CatalogApp pinnedUpper = MakeExeApp(L"MyApp", L"D:\\Portable\\MyApp.exe");
+    const CatalogApp excludedSlash = MakeExeApp(L"Microsoft Word", L"d:/program files/word/winword.exe");
+    EXPECT_TRUE(AppInLaunchpadCategory(pinnedUpper, L"", cat));
+    EXPECT_FALSE(AppInLaunchpadCategory(excludedSlash, L"", cat));
+
+    LaunchpadLayout shortcutLayout;
+    shortcutLayout.customApps.push_back(
+        {L"C:\\Users\\Demo\\Desktop\\MyTool.lnk", L"My Tool", L"D:\\Apps\\MyTool\\tool.exe", L"--profile=work", L"Vendor.MyTool", L"D:\\Apps\\MyTool"});
+    const std::wstring shortcutJson = SerializeLaunchpadLayoutJson(shortcutLayout);
+    LaunchpadLayout shortcutParsed;
+    ASSERT_TRUE(ParseLaunchpadLayoutJson(shortcutJson, shortcutParsed));
+    ASSERT_EQ(shortcutParsed.customApps.size(), 1u);
+    const CatalogApp restoredShortcut =
+        BuildCachedCustomCatalogApp(shortcutParsed.customApps[0].path, shortcutParsed.customApps[0].name, shortcutParsed.customApps[0].target,
+                                    shortcutParsed.customApps[0].args, shortcutParsed.customApps[0].aumid, shortcutParsed.customApps[0].workDir);
+    EXPECT_EQ(restoredShortcut.id, L"C:\\Users\\Demo\\Desktop\\MyTool.lnk");
+    EXPECT_EQ(restoredShortcut.target, L"D:\\Apps\\MyTool\\tool.exe");
+    EXPECT_EQ(restoredShortcut.args, L"--profile=work");
+    EXPECT_EQ(restoredShortcut.aumid, L"Vendor.MyTool");
+    EXPECT_EQ(restoredShortcut.workDir, L"D:\\Apps\\MyTool");
 }
 
 } // namespace

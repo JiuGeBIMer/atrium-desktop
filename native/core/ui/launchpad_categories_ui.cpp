@@ -31,20 +31,20 @@ void EraseAppFromCategoryFolders(LaunchpadCategory& cat, std::wstring_view appId
 {
     for (size_t fi = cat.folders.size(); fi-- > 0;) {
         auto& apps = cat.folders[fi].apps;
-        if (std::ranges::find(apps, appId) == apps.end())
+        if (std::ranges::none_of(apps, [&](const std::wstring& id) { return SameLaunchpadId(id, appId); }))
             continue;
-        std::erase(apps, appId);
+        std::erase_if(apps, [&](const std::wstring& id) { return SameLaunchpadId(id, appId); });
         const std::wstring fid = cat.folders[fi].id;
         if (apps.size() == 1) {
             const std::wstring survivor = apps.front();
-            auto at = std::ranges::find(cat.order, fid);
+            auto at = std::ranges::find_if(cat.order, [&](const std::wstring& id) { return SameLaunchpadId(id, fid); });
             if (at != cat.order.end())
                 *at = survivor;
             else
                 cat.order.push_back(survivor);
             cat.folders.erase(cat.folders.begin() + ptrdiff_t(fi));
         } else if (apps.empty()) {
-            std::erase(cat.order, fid);
+            std::erase_if(cat.order, [&](const std::wstring& id) { return SameLaunchpadId(id, fid); });
             cat.folders.erase(cat.folders.begin() + ptrdiff_t(fi));
         }
     }
@@ -57,12 +57,12 @@ void Launchpad::BuildStartFolderMap()
     appStartFolder_.clear();
     for (const CatalogFolder& folder : catalog_.StartFolders())
         for (const CatalogApp& app : folder.apps)
-            appStartFolder_.try_emplace(app.id, folder.name);
+            appStartFolder_.try_emplace(NormalizeLaunchpadId(app.id), folder.name);
 }
 
 std::wstring_view Launchpad::StartFolderFor(const std::wstring& id) const
 {
-    const auto it = appStartFolder_.find(id);
+    const auto it = appStartFolder_.find(NormalizeLaunchpadId(id));
     return it != appStartFolder_.end() ? std::wstring_view(it->second) : std::wstring_view{};
 }
 
@@ -317,7 +317,7 @@ void Launchpad::OpenCategoryMenu(int catIndex, POINT screen)
     surface_.Invalidate();
 
     if (catIndex < 0) {
-        std::vector<MenuEntry> entries = {{Tr(L"New category"), 1}, {}, {Tr(L"Reset default categories"), 2}};
+        std::vector<MenuEntry> entries = {{Tr(L"Add app…"), 3}, {}, {Tr(L"New category"), 1}, {Tr(L"Reset default categories"), 2}};
         menu->Open(
             std::move(entries), screen, MenuPlace::Below,
             [this](int cmd) {
@@ -325,6 +325,10 @@ void Launchpad::OpenCategoryMenu(int catIndex, POINT screen)
                     StartCategoryEdit(InlineEdit::NewCategory, {});
                 else if (cmd == 2)
                     ResetDefaultCategories();
+                else if (cmd == 3) {
+                    ShowCategory(kAllCategoryId);
+                    PostAddCustomAppDialog();
+                }
             },
             [this] { RestoreFocusAfterMenu(); });
         return;
@@ -487,14 +491,15 @@ void Launchpad::AddAppToCategory(const std::wstring& catId, const std::wstring& 
 {
     if (appId.empty() || appId.starts_with(L'#'))
         return;
+    const auto sameId = [&](const std::wstring& id) { return SameLaunchpadId(id, appId); };
     for (LaunchpadCategory& cat : layout_.categories) {
         if (cat.id != catId)
             continue;
-        std::erase(cat.excluded, appId);
-        if (std::ranges::find(cat.pinned, appId) == cat.pinned.end())
+        std::erase_if(cat.excluded, sameId);
+        if (std::ranges::none_of(cat.pinned, sameId))
             cat.pinned.push_back(appId);
-        const bool inFolder = std::ranges::any_of(cat.folders, [&](const LaunchpadFolder& f) { return std::ranges::find(f.apps, appId) != f.apps.end(); });
-        if (!inFolder && std::ranges::find(cat.order, appId) == cat.order.end())
+        const bool inFolder = std::ranges::any_of(cat.folders, [&](const LaunchpadFolder& f) { return std::ranges::any_of(f.apps, sameId); });
+        if (!inFolder && std::ranges::none_of(cat.order, sameId))
             cat.order.push_back(appId);
         if (!apply)
             return;
@@ -508,17 +513,17 @@ void Launchpad::AddAppToCategory(const std::wstring& catId, const std::wstring& 
 
 void Launchpad::RemoveAppFromCategory(const std::wstring& catId, const std::wstring& appId, bool apply)
 {
+    const auto sameId = [&](const std::wstring& id) { return SameLaunchpadId(id, appId); };
     for (LaunchpadCategory& cat : layout_.categories) {
         if (cat.id != catId)
             continue;
-        std::erase(cat.pinned, appId);
+        std::erase_if(cat.pinned, sameId);
         EraseAppFromCategoryFolders(cat, appId);
-        std::erase(cat.order, appId);
+        std::erase_if(cat.order, sameId);
         if (!cat.preset.empty()) {
-            const auto it = std::ranges::find(apps_, appId, &CatalogApp::id);
-            if (it != apps_.end() && ClassifyLaunchpadPreset(*it, StartFolderFor(appId)) == cat.preset &&
-                std::ranges::find(cat.excluded, appId) == cat.excluded.end())
-                cat.excluded.push_back(appId);
+            const auto it = std::ranges::find_if(apps_, [&](const CatalogApp& a) { return SameLaunchpadId(a.id, appId); });
+            if (it != apps_.end() && ClassifyLaunchpadPreset(*it, StartFolderFor(it->id)) == cat.preset && std::ranges::none_of(cat.excluded, sameId))
+                cat.excluded.push_back(it->id);
         }
         if (!apply)
             return;
@@ -539,7 +544,7 @@ void Launchpad::RemoveAppFromCategory(const std::wstring& catId, const std::wstr
 
 bool Launchpad::ShowsAddTile() const
 {
-    return !Picking() && activeCategory_ != kAllCategoryId && ActiveCategory() && query_.empty() && openFolder_.empty() && lifted_ < 0;
+    return !Picking() && (activeCategory_ == kAllCategoryId || ActiveCategory()) && query_.empty() && openFolder_.empty() && lifted_ < 0;
 }
 
 void Launchpad::StartPicking()
@@ -566,6 +571,10 @@ void Launchpad::StartPicking()
 
 void Launchpad::Pick(RECT work, std::wstring title, const std::vector<std::wstring>& chosen, PickDone done)
 {
+    if (DialogOpen()) {
+        done(std::nullopt);
+        return;
+    }
     Open(work, GetForegroundWindow());
     if (!surface_.Visible()) {
         done(std::nullopt);

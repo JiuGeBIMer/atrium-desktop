@@ -77,7 +77,7 @@ void ApplyNotificationSources(const Settings& s, bool badgesChanged)
 {
     const bool toasts = s.notifyListener || s.notifyQQ;
     if (s.bar && toasts && !g_app.listener)
-        g_app.listener = std::make_unique<NotificationListener>(g_app.host, WM_NOTICE);
+        g_app.listener = std::make_unique<NotificationListener>(g_app.host, WM_NOTICE, WM_LISTENER_ACCESS);
     else if (!(s.bar && toasts) && g_app.listener)
         g_app.listener.reset();
     if (g_app.listener)
@@ -221,6 +221,7 @@ void OpenKeptApp(const PinnedApp& app)
         req.target = app.aumid;
         req.kind = LaunchTargetKind::AppUserModelId;
     }
+    req.preferExplorerShell = !req.target.empty() && (req.kind != LaunchTargetKind::AppUserModelId || req.parameters.empty());
     ShellLaunchAsync(std::move(req));
 }
 
@@ -265,8 +266,9 @@ void ApplyShellSettings(const Settings& s)
     if (g_app.chrome) {
         g_app.chrome->SetTaskbarClear(s.hideTaskbarKeepWindow);
         g_app.chrome->SetTaskbarHidden(s.bar && s.hideTaskbar && g_app.shellReady);
-        g_app.chrome->SetBannersHidden(s.bar && s.hideBanners);
-        if ((s.bar && (s.hideTaskbar || s.hideBanners)) || s.trayHost)
+        const bool hideBanners = s.bar && s.hideBanners && g_app.listener && g_app.listener->AccessAllowed();
+        g_app.chrome->SetBannersHidden(hideBanners);
+        if ((s.bar && (s.hideTaskbar || hideBanners)) || s.trayHost)
             EnsureGuard(g_app.guard);
     }
 }

@@ -6,8 +6,11 @@
 #include "localization.h"
 #include "shell/launchpad_categories.h"
 
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <windowsx.h>
 #include <imm.h>
+#include <winrt/base.h>
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +32,10 @@ bool Launchpad::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
         OutsideMouseDown(POINT{GET_X_LPARAM(l), GET_Y_LPARAM(l)});
         result = 0;
         return true;
+    case kAddAppMsg:
+        AddCustomAppFromExplorer();
+        result = 0;
+        return true;
     case WM_TIMER:
         if (w == kCloseTimer)
             Finish();
@@ -38,7 +45,7 @@ bool Launchpad::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
             DragTick();
         return w == kCloseTimer || w == kCaretTimer || w == kDragTimer;
     case WM_ACTIVATE:
-        if (LOWORD(w) == WA_INACTIVE && !menuOpen_)
+        if (LOWORD(w) == WA_INACTIVE && !menuOpen_ && !DialogOpen())
             Close(false);
         return false;
     case WM_MOUSEMOVE: {
@@ -325,9 +332,12 @@ void Launchpad::Release(POINT pt)
         StartFolderNaming();
     else if (was == kCatAdd && at == kCatAdd)
         StartCategoryEdit(InlineEdit::NewCategory, {});
-    else if (was == kAddApps && at == kAddApps)
-        StartPicking();
-    else if ((was == kPickDone || was == kPickCancel) && at == was)
+    else if (was == kAddApps && at == kAddApps) {
+        if (activeCategory_ == kAllCategoryId)
+            PostAddCustomAppDialog();
+        else
+            StartPicking();
+    } else if ((was == kPickDone || was == kPickCancel) && at == was)
         FinishPicking(was == kPickDone);
     else if (was <= kCatBase && was > kCatEditBox && at == was) {
         const int pillIdx = kCatBase - was;
@@ -347,7 +357,7 @@ void Launchpad::Release(POINT pt)
 void Launchpad::OutsideMouseDown(POINT screen)
 {
     // A menu of Launchpad's (an app's, a category's) closes itself; the press is for it.
-    if (!surface_.Visible() || closing_ || menuOpen_)
+    if (!surface_.Visible() || closing_ || menuOpen_ || DialogOpen())
         return;
     const POINT p = surface_.ScreenToContent(screen);
     const float s = surface_.Scale(), x = float(p.x) / s, y = float(p.y) / s;
@@ -360,7 +370,7 @@ void Launchpad::OutsideMouseDown(POINT screen)
 void Launchpad::RestoreFocusAfterMenu()
 {
     menuOpen_ = false;
-    if (!surface_.Visible() || closing_)
+    if (!surface_.Visible() || closing_ || DialogOpen())
         return;
     DWORD pid = 0;
     const HWND fg = GetForegroundWindow();
@@ -407,7 +417,7 @@ void Launchpad::OpenBackgroundMenu(POINT screen)
     tipText_.clear();
     tipRect_ = {};
     surface_.Invalidate();
-    std::vector<MenuEntry> entries = {{Tr(L"New category"), 2}, {Tr(L"Reset default categories"), 3}};
+    std::vector<MenuEntry> entries = {{Tr(L"Add app…"), 4}, {}, {Tr(L"New category"), 2}, {Tr(L"Reset default categories"), 3}};
     std::vector<std::wstring> hiddenIds;
     if (!layout_.hidden.empty()) {
         entries.push_back({});
@@ -431,6 +441,8 @@ void Launchpad::OpenBackgroundMenu(POINT screen)
                 StartCategoryEdit(InlineEdit::NewCategory, {});
             else if (cmd == 3)
                 ResetDefaultCategories();
+            else if (cmd == 4)
+                PostAddCustomAppDialog();
             else if (cmd >= 100 && size_t(cmd - 100) < hiddenIds.size())
                 RestoreApp(hiddenIds[size_t(cmd - 100)]);
         },
@@ -600,6 +612,157 @@ void Launchpad::PlaceIme()
         ImmSetCandidateWindow(imc, &cand);
         ImmReleaseContext(hwnd, imc);
     }
+}
+
+void Launchpad::PostAddCustomAppDialog()
+{
+    if (surface_.Hwnd())
+        PostMessageW(surface_.Hwnd(), kAddAppMsg, 0, 0);
+}
+
+std::vector<std::wstring> Launchpad::BrowseCustomAppPaths(bool& foreignForeground)
+{
+    foreignForeground = false;
+    struct DialogScope {
+        std::shared_ptr<bool> open;
+        std::shared_ptr<bool> alive;
+        HWND hwnd;
+        bool& foreign;
+        explicit DialogScope(std::shared_ptr<bool> o, std::shared_ptr<bool> a, HWND h, bool& f) : open(std::move(o)), alive(std::move(a)), hwnd(h), foreign(f)
+        {
+            if (open)
+                *open = true;
+            if (hwnd && IsWindow(hwnd))
+                SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        ~DialogScope()
+        {
+            if (open)
+                *open = false;
+            if (!alive || !*alive || !hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd))
+                return;
+            DWORD fgPid = 0;
+            const HWND fg = GetForegroundWindow();
+            if (fg)
+                GetWindowThreadProcessId(fg, &fgPid);
+            if (fg && fgPid != GetCurrentProcessId()) {
+                foreign = true;
+                return;
+            }
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (!SetForegroundWindow(hwnd) || GetForegroundWindow() != hwnd)
+                SwitchToThisWindow(hwnd, TRUE);
+        }
+        DialogScope(const DialogScope&) = delete;
+        DialogScope& operator=(const DialogScope&) = delete;
+    };
+
+    std::vector<std::wstring> selectedPaths;
+    const DialogScope guard{dialogState_, alive_, surface_.Hwnd(), foreignForeground};
+    winrt::com_ptr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()))))
+        return selectedPaths;
+    FILEOPENDIALOGOPTIONS opts = 0;
+    dialog->GetOptions(&opts);
+    dialog->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NODEREFERENCELINKS | FOS_NOCHANGEDIR | FOS_ALLOWMULTISELECT);
+    dialog->SetTitle(Tr(L"Add apps"));
+    const COMDLG_FILTERSPEC filters[] = {{Tr(L"Apps"), L"*.exe;*.lnk;*.bat;*.cmd;*.msc;*.appref-ms"}};
+    dialog->SetFileTypes(1, filters);
+    if (FAILED(dialog->Show(surface_.Hwnd())))
+        return selectedPaths;
+    winrt::com_ptr<IShellItemArray> items;
+    DWORD count = 0;
+    if (FAILED(dialog->GetResults(items.put())) || !items || FAILED(items->GetCount(&count)))
+        return selectedPaths;
+    for (DWORD i = 0; i < count; ++i) {
+        winrt::com_ptr<IShellItem> item;
+        PWSTR path = nullptr;
+        if (SUCCEEDED(items->GetItemAt(i, item.put())) && item && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path && *path)
+            selectedPaths.emplace_back(path);
+        if (path)
+            CoTaskMemFree(path);
+    }
+    return selectedPaths;
+}
+
+void Launchpad::CommitCustomApps(const std::vector<std::wstring>& selectedPaths)
+{
+    std::vector<CatalogApp> launchableCatalog = catalog_.Apps();
+    std::erase_if(launchableCatalog, [](const CatalogApp& a) { return !AppCatalog::IsLaunchable(a); });
+    std::wstring lastAddedId;
+    bool changed = false;
+    bool categoryChanged = false;
+    for (const std::wstring& path : selectedPaths) {
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
+            continue;
+        changed |= std::erase_if(layout_.hidden, [&](const std::wstring& hiddenId) { return SameLaunchpadId(hiddenId, path); }) > 0;
+        std::wstring appId = path;
+        const auto existingCatalog = std::ranges::find_if(launchableCatalog, [&](const CatalogApp& a) { return SameLaunchpadId(a.id, path); });
+        const auto existingCustom = std::ranges::find_if(layout_.customApps, [&](const LaunchpadCustomApp& c) { return SameLaunchpadId(c.path, path); });
+        if (existingCatalog != launchableCatalog.end()) {
+            appId = existingCatalog->id;
+        } else if (existingCustom != layout_.customApps.end()) {
+            appId = existingCustom->path;
+        } else {
+            if (layout_.customApps.size() >= 256)
+                break;
+            const CatalogApp custom = BuildCustomCatalogApp(path);
+            const std::wstring savedTarget = (!custom.target.empty() && !SameLaunchpadId(custom.target, custom.id)) ? custom.target : std::wstring{};
+            layout_.customApps.push_back({custom.id, custom.name, savedTarget, custom.args, custom.aumid, custom.workDir});
+            appId = custom.id;
+            changed = true;
+        }
+        if (activeCategory_ != kAllCategoryId && ActiveCategory()) {
+            AddAppToCategory(activeCategory_, appId, false);
+            categoryChanged = changed = true;
+        }
+        const bool inFolders = std::ranges::any_of(layout_.folders, [&](const LaunchpadFolder& f) {
+            return std::ranges::any_of(f.apps, [&](const std::wstring& id) { return SameLaunchpadId(id, appId); });
+        });
+        if (!layout_.order.empty() && !inFolders && std::ranges::none_of(layout_.order, [&](const std::wstring& id) { return SameLaunchpadId(id, appId); })) {
+            layout_.order.push_back(appId);
+            changed = true;
+        }
+        lastAddedId = std::move(appId);
+    }
+    if (!changed && lastAddedId.empty())
+        return;
+    if (changed) {
+        SaveLayout(categoryChanged);
+        apps_ = LaunchableApps();
+        Split();
+        if (!openFolder_.empty() && (!FolderApps(openFolder_) || FolderApps(openFolder_)->empty()))
+            openFolder_.clear();
+        if (!query_.empty())
+            Filter();
+    }
+    if (!lastAddedId.empty() && query_.empty() && openFolder_.empty()) {
+        const auto it = std::ranges::find_if(tiles_, [&](const CatalogApp& a) { return SameLaunchpadId(a.id, lastAddedId); });
+        if (it != tiles_.end())
+            page_ = std::clamp(int(it - tiles_.begin()) / std::max(1, grid_.perPage), 0, Pages() - 1);
+    } else {
+        page_ = std::clamp(page_, 0, Pages() - 1);
+    }
+    pageShown_ = float(page_);
+    pageSpeed_ = 0;
+    UpdatePageTargets(true);
+    surface_.Invalidate();
+}
+
+void Launchpad::AddCustomAppFromExplorer()
+{
+    if (closing_ || DialogOpen() || !surface_.Visible())
+        return;
+    const std::shared_ptr<bool> alive = alive_;
+    bool foreignForeground = false;
+    const std::vector<std::wstring> selectedPaths = BrowseCustomAppPaths(foreignForeground);
+    if (!*alive)
+        return;
+    if (!selectedPaths.empty() && surface_.Visible() && !closing_)
+        CommitCustomApps(selectedPaths);
+    if (foreignForeground && surface_.Visible() && !closing_)
+        Close(false);
 }
 
 } // namespace atrium

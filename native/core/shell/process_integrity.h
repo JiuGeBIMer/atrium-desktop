@@ -20,6 +20,7 @@ struct ProcessSecurityContext {
     bool hasUiAccess = false;
     bool isAppContainer = false;
     bool isRestricted = false;
+    bool isUacLimitedFiltered = false;
     bool valid = false;
 };
 
@@ -54,6 +55,10 @@ DWORD SelfIntegrityRid();
 bool IsElevatedProcess();
 
 bool WindowHasHigherIntegrity(HWND window);
+
+bool IsTokenRestrictedOrFiltered(HANDLE token);
+
+bool CallerTokenSubsumesTarget(HANDLE callerToken, HANDLE targetToken);
 
 ProcessSecurityContext QueryProcessSecurityContext(HANDLE process, DWORD* errorOut = nullptr);
 

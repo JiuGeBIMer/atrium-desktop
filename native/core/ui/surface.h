@@ -175,7 +175,8 @@ public:
     // A press on the shadow margin, outside the content, or Alt+F4: the owner
     // closes (none: Alt+F4 does nothing, as on a widget).
     std::function<void()> onDismiss;
-    std::function<void()> onReady;  // the glass is on screen (or the plain panel stands in)
+    std::function<void()> onReady;     // the glass is on screen (or the plain panel stands in)
+    std::function<void()> onPresented; // swap chain Present() succeeded for the painted frame
 
     // The bar draws the glass layers; development screenshots keep popups capturable.
     static void SetGlassHost(GlassHost* host);
@@ -267,6 +268,7 @@ private:
     bool glassPending_ = false; // published since the last content frame
     bool presentPending_ = false; // one content buffer awaiting its glass; input stays responsive
     bool painting_ = false;       // inside PaintFrame: a paint callback's message may ask for another
+    bool applyingPlacement_ = false; // guard against synchronous WM_DPICHANGED re-entrancy inside SetWindowPos
     std::optional<RECT> nextResize_;
     bool releaseResize_ = false;
     unsigned presentGen_ = 0;

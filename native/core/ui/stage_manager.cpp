@@ -312,7 +312,7 @@ void StageManager::BuildTaskItems(const std::vector<TaskItem>& items, HWND root)
         const bool rootHere = std::ranges::find(t.windows, root) != t.windows.end();
         const TaskItem base{L"", t.name, t.pinned, t.pinIndex, {}, false, t.attention, t.badge, t.iconVersion, false};
         for (HWND h : t.windows) {
-            if (IsHigherIntegrity(h, t.key)) {
+            if (IsHigherIntegrity(h, t.key) || IsAuxiliaryUpdaterWindow(h)) {
                 excludedWindows_.push_back(h);
                 continue;
             }

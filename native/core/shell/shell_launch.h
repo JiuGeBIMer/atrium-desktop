@@ -14,6 +14,8 @@ enum class LaunchTargetKind { Executable, Shortcut, Document, Folder, Uri, AppUs
 enum class LaunchRoute { DirectCurrentToken, ExplorerComMedium, DirectRunAs, BlockedMismatch };
 enum class LaunchOutcome { Succeeded, Failed, TimedOutOrUnknown };
 
+enum class ExplorerShellMode { DirectOnly, PreferMediumShellWithFallback, PreferSameElevationShellWithFallback };
+
 struct LaunchRequest {
     std::wstring target;
     std::wstring parameters;
@@ -24,6 +26,7 @@ struct LaunchRequest {
     int show = SW_SHOWNORMAL;
     bool noAsync = false;
     bool captureProcess = false;
+    bool preferExplorerShell = false;
 };
 
 struct LaunchResult {
@@ -36,6 +39,9 @@ struct LaunchResult {
 constexpr DWORD kDefaultShellLaunchTimeoutMs = 2500;
 
 LaunchRoute ResolveLaunchRoute(PrivilegeMode mode, LaunchPrivilege privilege, LaunchTargetKind kind, const std::wstring& verb = {}, bool selfElevated = false);
+bool IsDefiniteNonExecutionHr(HRESULT hr);
+bool CallerAllowsExplorerShellPreference(PrivilegeMode mode, const ProcessSecurityContext& callerSec);
+ExplorerShellMode ResolveExplorerShellPreference(PrivilegeMode mode, const LaunchRequest& request, const ProcessSecurityContext* callerSec = nullptr);
 
 void StartShellLaunch();
 void StopShellLaunch();

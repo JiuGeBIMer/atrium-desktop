@@ -525,6 +525,10 @@ TEST(DisplaySettingsTest, FullscreenCoverage)
         << "captioned maximized window bounded by work area is not fullscreen";
     EXPECT_TRUE(IsFullscreenWindowBounds(screen, screen, screen, work, WS_OVERLAPPEDWINDOW | WS_MAXIMIZE, true))
         << "window extending past reduced work area with full extended frame is fullscreen";
+    EXPECT_FALSE(IsFullscreenWindowBounds(screen, screen, screen, screen, WS_POPUP | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MAXIMIZE, true))
+        << "maximized custom-chrome app (e.g. Word OpusApp without WS_CAPTION) with full work area is not fullscreen (#326)";
+    EXPECT_FALSE(IsFullscreenWindowBounds(padded, work, screen, work, WS_POPUP | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MAXIMIZE, true))
+        << "maximized custom-chrome app bounded by work area is not fullscreen (#326)";
     EXPECT_FALSE(IsFullscreenWindowBounds(normal.frame, normal.frame, screen, work, WS_OVERLAPPEDWINDOW, false)) << "normal window does not cover monitor";
 
     const RECT left{0, 0, 960, 1080};

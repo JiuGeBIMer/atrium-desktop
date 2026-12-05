@@ -231,6 +231,8 @@ TEST(StageScrollTest, ParkAndAdoptDecisions)
         << "parked, hidden, iconic, off-monitor, transient, and fullscreen windows do not park";
     EXPECT_FALSE(ShouldParkStageWindow(false, true, false, true, false, true, true))
         << "parked, hidden, iconic, off-monitor, transient, and fullscreen windows do not park";
+    EXPECT_FALSE(ShouldParkStageWindow(false, true, false, true, false, false, true, true))
+        << "auxiliary updater/installer/dialog windows are never parked (#330)";
 
     // Adopt / wait / drop decisions for stage windows.
     EXPECT_EQ(DecideStageAdopt(false, true, false, true, false, false), StageAdoptAction::Up) << "visible non-iconic on monitor stays up";
@@ -314,6 +316,18 @@ TEST(StageScrollTest, ReplacePreservesMultiWindowGroup)
     EXPECT_EQ(added, (std::vector<Set>{{L"b.exe|2"}, {L"c.exe|3"}})) << "initial activation keeps each non-stage window separate";
     EXPECT_EQ(stage, (Set{L"a.exe|1"})) << "foreground window takes the stage";
     EXPECT_EQ(recent, (std::vector<Set>{{L"b.exe|2"}, {L"c.exe|3"}})) << "each background app gets its own strip card";
+}
+
+TEST(StageScrollTest, NarrowUpdaterStemExemption)
+{
+    EXPECT_TRUE(IsStageUpdaterStem(L"updater"));
+    EXPECT_TRUE(IsStageUpdaterStem(L"autoupdate"));
+    EXPECT_TRUE(IsStageUpdaterStem(L"chrome_updater"));
+    EXPECT_TRUE(IsStageUpdaterStem(L"myapp-update"));
+    EXPECT_FALSE(IsStageUpdaterStem(L"servicebusexplorer"));
+    EXPECT_FALSE(IsStageUpdaterStem(L"helper")) << "ordinary helper apps stay managed by Stage Manager";
+    EXPECT_FALSE(IsStageUpdaterStem(L"setup")) << "generic setup substring alone does not bypass Stage Manager";
+    EXPECT_FALSE(IsStageUpdaterStem(L"notepad"));
 }
 
 } // namespace

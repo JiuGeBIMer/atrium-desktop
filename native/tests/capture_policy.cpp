@@ -264,4 +264,35 @@ TEST(CapturePolicyTest, ResetBlackTimer)
     EXPECT_TRUE(policy.PollBlackBackdrop(true, 0.f, 4101)) << "triggers 1501 ms after re-arm on show";
 }
 
+TEST(CapturePolicyTest, MonitorCaptureFailureAndRenderRetryBackoff)
+{
+    EXPECT_EQ(CapturePolicy::RenderRetryDelayMs(0), 1000ULL);
+    EXPECT_EQ(CapturePolicy::RenderRetryDelayMs(1), 1000ULL);
+    EXPECT_EQ(CapturePolicy::RenderRetryDelayMs(2), 2000ULL);
+    EXPECT_EQ(CapturePolicy::RenderRetryDelayMs(3), 5000ULL);
+    EXPECT_EQ(CapturePolicy::RenderRetryDelayMs(4), 10000ULL);
+    EXPECT_EQ(CapturePolicy::RenderRetryDelayMs(5), 30000ULL);
+    EXPECT_EQ(CapturePolicy::RenderRetryDelayMs(9), 30000ULL);
+
+    constexpr uintptr_t kMonA = 0x1001;
+    CapturePolicy policy;
+    policy.BeginSession(kMonA, 1);
+    policy.OnDuplicationUnavailable(1000, CapturePolicy::DuplicationFailure::Transient, kMonA, 1);
+    policy.OnMonitorCaptureFailed(2000, kMonA, 1);
+    EXPECT_EQ(policy.ChooseInitialSource(false, 2000 + 14999), CapturePolicy::InitialSource::Wallpaper)
+        << "MonitorCapture failure backs off to Wallpaper for 15 s first";
+    EXPECT_EQ(policy.ChooseInitialSource(false, 2000 + 15000), CapturePolicy::InitialSource::MonitorCapture)
+        << "exits wallpaper fallback after initial backoff window while Duplication backoff still active";
+    EXPECT_EQ(policy.ChooseInitialSource(false, 1000 + 30000), CapturePolicy::InitialSource::Duplication)
+        << "after transient Duplication retry backoff elapses, blackout exit retries Duplication";
+
+    policy.OnMonitorCaptureFailed(20000, kMonA, 1);
+    EXPECT_EQ(policy.ChooseInitialSource(false, 20000 + 29999), CapturePolicy::InitialSource::Wallpaper)
+        << "consecutive MonitorCapture failures double backoff to 30 s";
+
+    policy.BeginSession(kMonA, 2);
+    EXPECT_EQ(policy.ChooseInitialSource(false, 20001), CapturePolicy::InitialSource::Duplication)
+        << "display generation change resets MonitorCapture backoff and tries Duplication again";
+}
+
 } // namespace

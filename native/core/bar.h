@@ -307,6 +307,12 @@ private:
     void WatchDisplays();  // summon the shared Dock on another display, after the hover delay
     void WatchDisplaysIfNeeded(); // its timer, in the follow mode with several displays
     void Raise();
+    struct TopWindowScan {
+        bool trayAbove = false;
+        bool ignoredCover = false;
+        HWND cover = nullptr;
+    };
+    TopWindowScan ScanAboveVisual(const RECT& area, HWND tray) const;
     void PlaceWindows(const RECT& win, bool shown);
 
     bool debugCapturable_ = false;

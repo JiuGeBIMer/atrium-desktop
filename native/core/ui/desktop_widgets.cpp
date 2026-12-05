@@ -202,8 +202,7 @@ void DesktopWidgets::SetMonitor(HMONITOR monitor, bool refresh)
         return;
     monitor_ = monitor;
     if (enabled_) {
-        for (auto& w : widgets_)
-            Place(*w, false);
+        RefitToGrid(false);
         Restack();
     }
 }
@@ -236,8 +235,7 @@ void DesktopWidgets::SetOnRight(bool onRight)
         return;
     onRight_ = onRight;
     if (enabled_)
-        for (auto& w : widgets_)
-            Place(*w, true);
+        RefitToGrid(true);
 }
 
 void DesktopWidgets::SetStageSide(int side)
@@ -246,8 +244,7 @@ void DesktopWidgets::SetStageSide(int side)
         return;
     stageSide_ = side;
     if (enabled_)
-        for (auto& w : widgets_)
-            Place(*w, true);
+        RefitToGrid(true);
 }
 
 void DesktopWidgets::SetBarEdge(BarEdge edge)
@@ -256,15 +253,14 @@ void DesktopWidgets::SetBarEdge(BarEdge edge)
         return;
     barEdge_ = edge;
     if (enabled_)
-        for (auto& w : widgets_)
-            Place(*w, true);
+        RefitToGrid(true);
 }
 
 // ---- windows -----------------------------------------------------------------
 
 DesktopWidgets::Widget& DesktopWidgets::Create(WidgetKind kind, WidgetSize size, int col, int row)
 {
-    widgets_.push_back(std::make_unique<Widget>(Widget{kind, size, col, row}));
+    widgets_.push_back(std::make_unique<Widget>(Widget{kind, size, col, row, 0, col, row, false}));
     return *widgets_.back();
 }
 
@@ -286,7 +282,7 @@ void DesktopWidgets::Build()
         w.surface->paint = [this, &w](Canvas& c) { Paint(w, c); };
         w.surface->message = [this, &w](UINT m, WPARAM wp2, LPARAM lp, LRESULT& r) { return Message(w, m, wp2, lp, r); };
         Place(w, false);
-        if (w.kind == WidgetKind::Photos)
+        if (w.kind == WidgetKind::Photos && !w.overflowHidden)
             LoadPhoto(w, true);
     }
 }
@@ -303,6 +299,12 @@ void DesktopWidgets::Place(Widget& w, bool glide)
 {
     if (!w.surface)
         return;
+    if (w.overflowHidden) {
+        w.glideMs = 0;
+        if (w.surface->Visible())
+            w.surface->Hide(false);
+        return;
+    }
     RECT to = CellRect(w.col, w.row, w.size);
     if (!w.surface->Visible()) {
         w.surface->Show(to, false, POINT{(to.left + to.right) / 2, (to.top + to.bottom) / 2}, true);
@@ -322,6 +324,36 @@ void DesktopWidgets::Place(Widget& w, bool glide)
     w.glideTo = to;
     w.glideMs = ClockMs();
     SetTimer(host_, kGlideTimer, 8, nullptr);
+}
+
+void DesktopWidgets::RefitToGrid(bool glide)
+{
+    std::vector<WidgetGridSlot> slots;
+    slots.reserve(widgets_.size());
+    for (const auto& w : widgets_)
+        slots.push_back({w->size, w->savedCol, w->savedRow, w->col, w->row, w->overflowHidden});
+    RefitWidgetGrid(slots, Cols(), Rows());
+    bool anyRestored = false;
+    bool overflowChanged = false;
+    for (size_t i = 0; i < widgets_.size(); ++i) {
+        Widget& w = *widgets_[i];
+        const bool wasHidden = w.overflowHidden;
+        w.col = slots[i].col;
+        w.row = slots[i].row;
+        w.overflowHidden = slots[i].overflowHidden;
+        if (wasHidden != w.overflowHidden)
+            overflowChanged = true;
+        if (wasHidden && !w.overflowHidden) {
+            anyRestored = true;
+            if (w.kind == WidgetKind::Photos && !w.content.image && w.surface)
+                LoadPhoto(w, true);
+        }
+        Place(w, glide && !wasHidden);
+    }
+    if (overflowChanged)
+        Tick();
+    if (anyRestored)
+        Restack();
 }
 
 void DesktopWidgets::Glide()
@@ -391,6 +423,9 @@ void DesktopWidgets::Resize(Widget& w, WidgetSize size)
     w.size = size;
     w.col = c;
     w.row = r;
+    w.savedCol = c;
+    w.savedRow = r;
+    w.overflowHidden = false;
     Place(w, true);
     w.surface->Invalidate();
     if (w.kind == WidgetKind::Photos)
@@ -506,8 +541,7 @@ void DesktopWidgets::OnDisplayChanged()
         monitor_ = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
         Log(L"widgets: display missing; falling back to primary %p", monitor_);
     }
-    for (auto& wd : widgets_)
-        Place(*wd, false);
+    RefitToGrid(false);
     Restack();
 }
 
@@ -624,25 +658,25 @@ void DesktopWidgets::Tick()
     lastMinute_ = t.wMinute;
     if ((minute || t.wSecond % 30 == 0) && onStatusRequest)
         onStatusRequest();
-    bool sample = t.wSecond % 2 == 0 && std::ranges::any_of(widgets_, [](const auto& w) { return w->kind == WidgetKind::System; });
+    bool sample = t.wSecond % 2 == 0 && std::ranges::any_of(widgets_, [](const auto& w) { return !w->overflowHidden && w->kind == WidgetKind::System; });
     if (sample)
         SampleSystem();
     ULONGLONG now = GetTickCount64();
     // The forecast is fetched while a weather widget shows (or a clock needs UTC offset for a custom city).
     const bool needWeather = std::ranges::any_of(widgets_, [&](const auto& w) {
-        return w->kind == WidgetKind::Weather ||
-               (location_.manual && location_.timezone.empty() && (w->kind == WidgetKind::Clock || w->kind == WidgetKind::Digital));
+        return !w->overflowHidden && (w->kind == WidgetKind::Weather ||
+                                      (location_.manual && location_.timezone.empty() && (w->kind == WidgetKind::Clock || w->kind == WidgetKind::Digital)));
     });
     weather_->SetActive(needWeather);
     // The Bluetooth batteries are read while a Bluetooth widget is.
-    bluetooth_->SetActive(std::ranges::any_of(widgets_, [](const auto& w) { return w->kind == WidgetKind::Bluetooth; }));
+    bluetooth_->SetActive(std::ranges::any_of(widgets_, [](const auto& w) { return !w->overflowHidden && w->kind == WidgetKind::Bluetooth; }));
     // The link's rates and the minute of them behind them, once a second while a network widget is up.
-    const bool watching = std::ranges::any_of(widgets_, [](const auto& w) { return w->kind == WidgetKind::Network; });
+    const bool watching = std::ranges::any_of(widgets_, [](const auto& w) { return !w->overflowHidden && w->kind == WidgetKind::Network; });
     network_->SetActive(watching);
     if (watching)
         network_->Sample();
     for (auto& w : widgets_) {
-        if (!w->surface)
+        if (!w->surface || w->overflowHidden)
             continue;
         if (w->kind == WidgetKind::Clock || (minute && WidgetNeedsMinuteRefresh(w->kind)) || (sample && w->kind == WidgetKind::System) ||
             (watching && w->kind == WidgetKind::Network))

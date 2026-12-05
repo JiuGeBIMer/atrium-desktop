@@ -216,6 +216,7 @@ LaunchRequest CatalogLaunchRequest(const CatalogApp& app)
     if (app.searchOnly && req.kind == LaunchTargetKind::Executable)
         req.workingDirectory = ResolveCatalogWorkingDir(app.workDir, app.target);
     req.privilege = LaunchPrivilege::ShellDefault;
+    req.preferExplorerShell = req.kind != LaunchTargetKind::Uri && (req.kind != LaunchTargetKind::AppUserModelId || req.parameters.empty());
     return req;
 }
 

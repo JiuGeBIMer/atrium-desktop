@@ -210,14 +210,20 @@ void DesktopBackdrop::Update(const std::wstring& mode)
 
 void DesktopBackdrop::UpdateDesktopMode()
 {
-    CheckCaptureTarget();
     if (session_ && (CaptureClosed() || !IsWindow(desktop_))) {
         Log(L"render: the desktop window went away; capturing it again soon");
+        const double livedMs = ClockMs() - captureStartedAtMs_;
         StopCapture();
-        retryMs_ = ClockMs() + kRetryMs;
-        consecutiveProgmanFailures_ = 0;
+        if (livedMs >= 10000.0) {
+            consecutiveProgmanFailures_ = 0;
+            retryMs_ = ClockMs() + kRetryMs;
+        } else {
+            consecutiveProgmanFailures_ = std::min(consecutiveProgmanFailures_ + 1, 100);
+            retryMs_ = ClockMs() + ComputeDesktopBackdropRetryDelayMs(consecutiveProgmanFailures_);
+        }
         lastLoggedFail_ = {};
     }
+    CheckCaptureTarget();
     if (!session_ && (starting_ || ClockMs() >= retryMs_)) {
         const bool wasStarting = starting_ != nullptr;
         if (StartCapture()) {
@@ -230,6 +236,8 @@ void DesktopBackdrop::UpdateDesktopMode()
         }
     }
     if (session_) {
+        if (consecutiveProgmanFailures_ != 0 && ClockMs() - captureStartedAtMs_ >= 10000.0)
+            consecutiveProgmanFailures_ = 0;
         wgc::Direct3D11CaptureFrame frame{nullptr};
         winrt::com_ptr<ID3D11Texture2D> tex;
         RECT dirty{};
@@ -472,9 +480,9 @@ bool DesktopBackdrop::StartCapture()
         }
         return false;
     }
-    consecutiveProgmanFailures_ = 0;
     lastLoggedFail_ = {};
     desktop_ = start->desktop;
+    captureStartedAtMs_ = ClockMs();
     item_ = std::move(start->item);
     pool_ = std::move(start->pool);
     session_ = std::move(start->session);

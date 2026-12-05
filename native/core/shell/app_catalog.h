@@ -139,5 +139,8 @@ bool NotAnAppShortcut(const CatalogApp& app);
 void SortCatalogApps(std::vector<CatalogApp>& apps);
 bool IsCatalogTargetMissing(const std::wstring& path);
 void StampInstalledApps(std::vector<CatalogApp>& apps);
+CatalogApp BuildCachedCustomCatalogApp(const std::wstring& path, const std::wstring& nameOverride = {}, const std::wstring& target = {},
+                                       const std::wstring& args = {}, const std::wstring& aumid = {}, const std::wstring& workDir = {});
+CatalogApp BuildCustomCatalogApp(const std::wstring& path, const std::wstring& nameOverride = {});
 
 } // namespace atrium

@@ -311,26 +311,27 @@ void UpdateChecker::Run()
     winrt::uninit_apartment();
 }
 
-void UpdateChecker::NotifyPrepared(const std::function<void(std::optional<Notice> card, bool silent)>& show)
+void UpdateChecker::NotifyPrepared(const std::function<bool(std::optional<Notice> card, bool silent)>& show)
 {
     if (cache_.empty()) {
-        show(std::nullopt, false);
+        (void)show(std::nullopt, false);
         return;
     }
     try {
         const auto text = ReadTextFile(cache_ + L"\\ready.json");
         if (text.empty()) {
-            show(std::nullopt, false);
+            (void)show(std::nullopt, false);
             return;
         }
         auto ready = json::JsonObject::Parse(text);
         auto version = ParseVersion(ready.GetNamedString(L"Version").c_str());
         const std::wstring tag = ready.GetNamedString(L"Tag").c_str();
         if (!version || *version <= CurrentVersion()) {
-            show(std::nullopt, false);
+            (void)show(std::nullopt, false);
             return;
         }
         const bool silent = ReadTextFile(cache_ + L"\\ready-notified.txt") == tag;
+        pendingNotifiedTag_ = silent ? std::wstring{} : tag;
         Notice notice;
         notice.source = L"atrium-update";
         notice.externalId = 1; // one current update card, independent of ordinary notices
@@ -338,13 +339,18 @@ void UpdateChecker::NotifyPrepared(const std::function<void(std::optional<Notice
         notice.title = Tr(L"Update ready");
         notice.body = TrFormat(L"%s has been downloaded. Restart from About to install it.", tag.c_str());
         notice.action = L"settings:updates";
-        show(std::move(notice), silent);
-        // This runs synchronously on the UI thread: the card is now accepted,
-        // rather than merely having a message queued for a possibly dying UI.
-        if (!silent && !WriteTextFile(cache_ + L"\\ready-notified.txt", tag))
-            Log(L"update: could not save the banner acknowledgement");
+        (void)show(std::move(notice), silent);
     } catch (const winrt::hresult_error& error) {
         Log(L"update: could not read prepared update (0x%08X)", unsigned(error.code().value));
     }
+}
+
+void UpdateChecker::AcknowledgePreparedUpdate()
+{
+    if (cache_.empty() || pendingNotifiedTag_.empty())
+        return;
+    const std::wstring tag = std::exchange(pendingNotifiedTag_, {});
+    if (!WriteTextFile(cache_ + L"\\ready-notified.txt", tag))
+        Log(L"update: could not save the banner acknowledgement");
 }
 } // namespace atrium

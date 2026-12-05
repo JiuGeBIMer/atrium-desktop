@@ -493,6 +493,10 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     g_app.start->onSystem = OpenSystem, g_app.start->SetPowerNotify(g_app.host, WM_NOTICE);
     g_app.start->menu = g_app.menu.get();
     g_app.notes = std::make_unique<Notifications>(instance);
+    g_app.notes->onUpdatePopupShown = [] {
+        if (g_app.updates)
+            g_app.updates->AcknowledgePreparedUpdate();
+    };
     g_app.tray = std::make_unique<TrayModel>(g_app.host, WM_TRAY_ICONS, [] {
         std::vector<PinnedApp> names;
         for (const auto& app : g_app.catalog->Apps())

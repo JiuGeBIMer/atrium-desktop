@@ -34,6 +34,79 @@ inline float WidgetWidth(WidgetSize s) { return float(WidgetCols(s)) * kWidgetCe
 inline float WidgetHeight(WidgetSize s) { return float(WidgetRows(s)) * kWidgetCell + float(WidgetRows(s) - 1) * kWidgetGap; }
 bool WidgetSupports(WidgetKind kind, WidgetSize size);
 
+struct WidgetGridSlot {
+    WidgetSize size = WidgetSize::Small;
+    int savedCol = 0;
+    int savedRow = 0;
+    int col = 0;
+    int row = 0;
+    bool overflowHidden = false;
+};
+
+// Two-pass grid refit onto `cols x rows`: pass 1 locks every widget whose saved (savedCol, savedRow)
+// still fits so overflowing widgets never evict valid placements; pass 2 assigns remaining widgets
+// to the nearest non-overlapping cell or marks overflowHidden while preserving savedCol/savedRow.
+inline void RefitWidgetGrid(std::vector<WidgetGridSlot>& items, int cols, int rows)
+{
+    cols = (std::max)(1, cols);
+    rows = (std::max)(1, rows);
+    std::vector<size_t> placed;
+    placed.reserve(items.size());
+    std::vector<size_t> displaced;
+    auto fits = [&](const WidgetGridSlot& item, int c, int r) {
+        const int spanC = WidgetCols(item.size);
+        const int spanR = WidgetRows(item.size);
+        if (c < 0 || r < 0 || c + spanC > cols || r + spanR > rows)
+            return false;
+        for (size_t j : placed) {
+            const WidgetGridSlot& o = items[j];
+            if (c < o.col + WidgetCols(o.size) && o.col < c + spanC && r < o.row + WidgetRows(o.size) && o.row < r + spanR)
+                return false;
+        }
+        return true;
+    };
+    for (size_t i = 0; i < items.size(); ++i) {
+        WidgetGridSlot& item = items[i];
+        if (fits(item, item.savedCol, item.savedRow)) {
+            item.col = item.savedCol;
+            item.row = item.savedRow;
+            item.overflowHidden = false;
+            placed.push_back(i);
+        } else {
+            displaced.push_back(i);
+        }
+    }
+    for (size_t i : displaced) {
+        WidgetGridSlot& item = items[i];
+        int bestC = 0, bestR = 0;
+        double bestDist = 1e18;
+        bool found = false;
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+                if (!fits(item, c, r))
+                    continue;
+                const double dc = double(c - item.savedCol);
+                const double dr = double(r - item.savedRow);
+                const double d = dc * dc + dr * dr;
+                if (!found || d < bestDist) {
+                    bestDist = d;
+                    bestC = c;
+                    bestR = r;
+                    found = true;
+                }
+            }
+        }
+        if (found) {
+            item.col = bestC;
+            item.row = bestR;
+            item.overflowHidden = false;
+            placed.push_back(i);
+        } else {
+            item.overflowHidden = true;
+        }
+    }
+}
+
 // The cities a world clock can show, each with its Windows time zone.
 struct WorldCity {
     const wchar_t* name;

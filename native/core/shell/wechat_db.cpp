@@ -757,7 +757,33 @@ WeChatRow BuildWeChatDbRow(const WeChatDbSessionRecord& rec, const WeChatContact
     r.collapsed = isInternal || IsCollapsedWeChatRow(r.chat);
     r.official = (contact && contact->officialAccount) || isKnownOfficial || IsOfficialWeChatRow(r.chat);
     r.muted = r.collapsed || (contact && contact->mutedGroup);
+    r.selfSent = rec.selfSent;
     return r;
+}
+
+bool IsOwnWeChatAccountSender(std::wstring_view accountDir, std::wstring_view rawLastSender)
+{
+    if (accountDir.empty() || rawLastSender.empty())
+        return false;
+    while (!accountDir.empty() && (accountDir.back() == L'\\' || accountDir.back() == L'/'))
+        accountDir.remove_suffix(1);
+    const size_t slash = accountDir.find_last_of(L"\\/");
+    std::wstring_view leaf = slash == std::wstring_view::npos ? accountDir : accountDir.substr(slash + 1);
+    if (leaf.empty())
+        return false;
+    const std::wstring sender = FoldCase(std::wstring(rawLastSender));
+    const std::wstring leafFold = FoldCase(std::wstring(leaf));
+    if (sender == leafFold)
+        return true;
+    const size_t us = leafFold.rfind(L'_');
+    if (us != std::wstring::npos && us > 0 && leafFold.size() - us - 1 >= 3 && leafFold.size() - us - 1 <= 8) {
+        const std::wstring_view suffix = std::wstring_view(leafFold).substr(us + 1);
+        const bool allHex = std::ranges::all_of(suffix, [](wchar_t ch) { return (ch >= L'0' && ch <= L'9') || (ch >= L'a' && ch <= L'f'); });
+        const bool isWxidPrefixed = leafFold.starts_with(L"wxid_");
+        if (allHex && (!isWxidPrefixed || leafFold.find(L'_', 5) != std::wstring::npos))
+            return sender == leafFold.substr(0, us);
+    }
+    return false;
 }
 
 bool ProcessHasWeixinDll(DWORD pid)
@@ -1010,9 +1036,11 @@ bool WeChatDbReader::RefreshSessions(std::vector<std::pair<std::wstring, WeChatR
             rec.unread = sqlite3_column_int(st.stmt, 1);
             rec.summary = ColumnWide(st.stmt, 2);
             rec.lastTimestamp = sqlite3_column_int64(st.stmt, 3);
+            const std::wstring rawSender = ColumnWide(st.stmt, 4);
             const std::wstring displaySender = ColumnWide(st.stmt, 5);
-            rec.lastSender = !displaySender.empty() ? displaySender : ColumnWide(st.stmt, 4);
+            rec.lastSender = !displaySender.empty() ? displaySender : rawSender;
             rec.lastMsgType = sqlite3_column_int(st.stmt, 6);
+            rec.selfSent = IsOwnWeChatAccountSender(paths_.accountDir, rawSender);
             const auto it = contacts_.find(rec.username);
             WeChatRow row = BuildWeChatDbRow(rec, it != contacts_.end() ? &it->second : nullptr);
             if (!row.chat.empty())

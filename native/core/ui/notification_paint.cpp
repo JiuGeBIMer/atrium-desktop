@@ -455,6 +455,7 @@ void Notifications::StepCards(View& v, Canvas& c, const std::vector<const Notice
 void Notifications::PaintCardLayer(View& v, Canvas& c, const std::vector<const Notice*>& shown, PaintFrame& f)
 {
     c.Clip(D2D1::RectF(-1, f.listTop, f.w + 1, f.listBottom));
+    uint64_t paintedUpdateId = 0;
     for (size_t i : StackDrawOrder(shown.size(), f.stack, v.stackPos)) {
         const D2D1_RECT_F r = f.rects[i];
         if (f.alphas[i] <= 0.02f || r.bottom < f.listTop || r.top > f.listBottom)
@@ -467,6 +468,8 @@ void Notifications::PaintCardLayer(View& v, Canvas& c, const std::vector<const N
         const bool full = !f.stack || v.cards[shown[i]->id].content > 0.01f;
         const size_t hitsBefore = v.hits.size();
         PaintCard(c, *shown[i], r, int(i), v, full, f.alphas[i] * v.cards[shown[i]->id].content, f.hideBody);
+        if (&v == &popup_ && full && (!f.stack || int(i) == v.front) && shown[i]->source == L"atrium-update" && !leaving_.contains(shown[i]->id))
+            paintedUpdateId = shown[i]->id;
         if (!f.stack)
             v.hits.push_back({r, L"card:" + std::to_wstring(i)});
         for (size_t h = hitsBefore; h < v.hits.size(); ++h) {
@@ -477,6 +480,8 @@ void Notifications::PaintCardLayer(View& v, Canvas& c, const std::vector<const N
     c.Unclip();
     if (f.stack && !shown.empty())
         v.hits.push_back({D2D1::RectF(0, f.listTop, f.w, f.listBottom), shown.size() > 1 ? L"stack" : L"card:0"});
+    if (paintedUpdateId != 0)
+        pendingPresentedUpdateGen_ = updateNoticeGen_;
 }
 
 void Notifications::PaintControlsPill(Mode mode, View& v, Canvas& c, size_t shownCount, PaintFrame& f)
@@ -512,6 +517,8 @@ void Notifications::PaintControlsPill(Mode mode, View& v, Canvas& c, size_t show
 
 void Notifications::Paint(Mode mode, Canvas& c)
 {
+    if (mode == Mode::Popup)
+        pendingPresentedUpdateGen_ = 0;
     View& v = ViewOf(mode);
     const RECT rr = v.surface->Rect();
     v.hits.clear();

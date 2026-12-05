@@ -29,6 +29,12 @@ constexpr UINT kGuardFastMs = 150; // while below a system taskbar the user is u
 
 enum class TrayAction { None, Done, Raise };
 
+bool IsCloakedWindow(HWND w)
+{
+    BOOL cloaked = FALSE;
+    return SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != FALSE;
+}
+
 // Windows the bar never climbs over: menus, tooltips, the shell's own
 // surfaces, input method windows.
 bool IgnoredCover(HWND w)
@@ -40,18 +46,16 @@ bool IgnoredCover(HWND w)
     const HWND fg = GetForegroundWindow();
     if (ShouldIgnoreTopmostCover(cls, style, ex, fg && w == fg, fg && GetWindow(w, GW_OWNER) == fg))
         return true;
-    // The window in front over its whole screen (a screenshot tool's capture layer, a topmost full-screen
-    // app) has the screen: the bar does not push itself over it (#264). A game keeps its own rules (the bar
-    // summoned over it with the Win key stays up).
+    // The window in front over its whole screen (a topmost capture layer or true full-screen
+    // app) has the screen: the bar does not push itself over it (#264). A non-topmost maximized
+    // app whose custom frame reaches the monitor edges (#326) is NOT exempt if the bar lost topmost.
     RECT r{};
     MONITORINFO mi{sizeof(mi)};
     if (fg && (w == fg || GetWindow(w, GW_OWNER) == fg) && !IsGameWindow(w) && GetWindowRect(w, &r) &&
         GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mi) && r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top &&
-        r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom)
+        r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom && ((ex & WS_EX_TOPMOST) != 0 || FillsScreen(w)))
         return true;
-    BOOL cloaked = FALSE;
-    DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
-    return cloaked != FALSE;
+    return IsCloakedWindow(w);
 }
 
 bool AllowRaise(std::map<HWND, std::pair<int, ULONGLONG>>& raises, HWND target)
@@ -361,10 +365,49 @@ void Bar::Raise()
     SetWindowPos(input_, visual_, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
+Bar::TopWindowScan Bar::ScanAboveVisual(const RECT& area, HWND tray) const
+{
+    TopWindowScan scan;
+    RECT r{}, overlap{};
+    for (HWND w = GetTopWindow(nullptr); w && w != visual_; w = GetWindow(w, GW_HWNDNEXT)) {
+        if (w == tray) {
+            scan.trayAbove = true;
+            continue;
+        }
+        if (w == input_ || !IsWindowVisible(w))
+            continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == GetCurrentProcessId() || IsCloakedWindow(w))
+            continue;
+        const bool overlapping = GetWindowRect(w, &r) && IntersectRect(&overlap, &r, &area);
+        if (!(GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
+            if (!IgnoredCover(w)) {
+                if (!scan.cover)
+                    scan.cover = w; // the bar has lost its topmost place
+            } else if (overlapping) {
+                scan.ignoredCover = true;
+            }
+            continue;
+        }
+        if (overlapping) {
+            if (!IgnoredCover(w)) {
+                if (!scan.cover)
+                    scan.cover = w;
+            } else {
+                scan.ignoredCover = true;
+            }
+        }
+    }
+    return scan;
+}
+
 void Bar::PlaceWindows(const RECT& win, bool shown)
 {
     const UINT show = shown ? SWP_SHOWWINDOW : SWP_HIDEWINDOW;
-    const UINT visualZ = (shown && !appliedVisible_) ? 0 : SWP_NOZORDER;
+    const bool checkTopmost = shown && !belowTray_ && (GetWindowLongPtrW(visual_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
+    const bool lostTopmost = checkTopmost && !ScanAboveVisual(win, ShellTaskbar()).ignoredCover;
+    const UINT visualZ = (shown && (!appliedVisible_ || lostTopmost)) ? 0 : SWP_NOZORDER;
     SetWindowPos(visual_, HWND_TOPMOST, win.left, win.top, win.right - win.left, win.bottom - win.top, SWP_NOACTIVATE | show | visualZ);
     // Input window right below the visual one, region = the rounded shape.
     SetWindowPos(input_, visual_, win.left, win.top, win.right - win.left, win.bottom - win.top, SWP_NOACTIVATE | show);
@@ -417,49 +460,31 @@ void Bar::GuardStacking(const wchar_t* why)
         return;
     }
     const RECT bar = BarRect();
-    RECT r{}, overlap{}, trayRect{};
+    RECT trayRect{};
     HWND tray = ShellTaskbar();
     const bool trayOver = TrayOverlaps(tray, bar, trayRect);
-    bool trayAbove = false;
-    HWND cover = nullptr;
-    for (HWND w = GetTopWindow(nullptr); w && w != visual_; w = GetWindow(w, GW_HWNDNEXT)) {
-        if (w == tray) {
-            trayAbove = true;
-            continue;
-        }
-        if (w == input_ || !IsWindowVisible(w))
-            continue;
-        DWORD pid = 0;
-        GetWindowThreadProcessId(w, &pid);
-        if (pid == GetCurrentProcessId())
-            continue;
-        if (!(GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
-            if (!IgnoredCover(w)) {
-                cover = w; // the bar has lost its topmost place
-                break;
-            }
-            continue;
-        }
-        if (GetWindowRect(w, &r) && IntersectRect(&overlap, &r, &bar) && !IgnoredCover(w)) {
-            cover = w;
-            break;
-        }
-    }
+    const TopWindowScan top = ScanAboveVisual(bar, tray);
     const TrayAction action =
-        GuardTrayTaskbar(visual_, input_, tray, trayOver, trayAbove, trayRect, EdgeZone(), belowTray_, trayHeldUp_, raises_, kGuardTimer, kGuardMs);
+        GuardTrayTaskbar(visual_, input_, tray, trayOver, top.trayAbove, trayRect, EdgeZone(), belowTray_, trayHeldUp_, raises_, kGuardTimer, kGuardMs);
     if (action == TrayAction::Raise) {
-        // Up without the user (an app's button flashing): the bar stays in front.
+        if (!top.ignoredCover)
+            Raise(); // Up without the user (an app's button flashing): the bar stays in front.
+        return;
+    }
+    if (action == TrayAction::Done || top.ignoredCover)
+        return;
+    if (!top.cover && !belowTray_ && (GetWindowLongW(visual_, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0 && AllowRaise(raises_, tray ? tray : visual_)) {
         Raise();
         return;
     }
-    if (action == TrayAction::Done || !cover || !AllowRaise(raises_, cover))
+    if (!top.cover || !AllowRaise(raises_, top.cover))
         return;
     Raise();
-    if (cover != lastCover_) {
+    if (top.cover != lastCover_) {
         wchar_t cls[64] = {};
-        GetClassNameW(cover, cls, 64);
+        GetClassNameW(top.cover, cls, 64);
         Log(L"bar: raised over %s (%s)", cls, why ? why : L"check");
-        lastCover_ = cover;
+        lastCover_ = top.cover;
     }
 }
 

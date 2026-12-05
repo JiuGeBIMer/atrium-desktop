@@ -397,4 +397,47 @@ void StampInstalledApps(std::vector<CatalogApp>& apps)
         StampApp(app, packages, index, windowsDir);
 }
 
+CatalogApp BuildCachedCustomCatalogApp(const std::wstring& path, const std::wstring& nameOverride, const std::wstring& target, const std::wstring& args,
+                                       const std::wstring& aumid, const std::wstring& workDir)
+{
+    CatalogApp app;
+    app.id = path;
+    app.target = target.empty() ? path : target;
+    app.args = args;
+    app.aumid = aumid;
+    app.workDir = workDir;
+    const size_t slash = path.find_last_of(L"\\/");
+    const std::wstring file = slash == std::wstring::npos ? path : path.substr(slash + 1);
+    const size_t dot = file.rfind(L'.');
+    const std::wstring stem = dot == std::wstring::npos ? file : file.substr(0, dot);
+    app.name = !nameOverride.empty() ? nameOverride : stem;
+    if (app.name.empty())
+        app.name = file;
+    return app;
+}
+
+CatalogApp BuildCustomCatalogApp(const std::wstring& path, const std::wstring& nameOverride)
+{
+    CatalogApp app = BuildCachedCustomCatalogApp(path, nameOverride);
+    const size_t slash = path.find_last_of(L"\\/");
+    const std::wstring file = slash == std::wstring::npos ? path : path.substr(slash + 1);
+    const size_t dot = file.rfind(L'.');
+    const std::wstring stem = dot == std::wstring::npos ? file : file.substr(0, dot);
+    const std::wstring folded = Fold(file);
+    const bool isLink = folded.size() > 4 && folded.ends_with(L".lnk");
+    const bool isAppRef = folded.size() > 10 && folded.ends_with(L".appref-ms");
+    if (isLink && !isAppRef) {
+        std::wstring target;
+        ReadShortcutEntry(path, target, app.args, app.aumid, app.workDir);
+        if (!target.empty())
+            app.target = std::move(target);
+    }
+    if (nameOverride.empty() && (isLink || isAppRef))
+        app.name = ResolveShellDisplayName(path, stem);
+    if (app.name.empty())
+        app.name = file;
+    app.installed = Created(path);
+    return app;
+}
+
 } // namespace atrium

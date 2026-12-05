@@ -219,8 +219,9 @@ void HandleNoticeMessage(LPARAM l)
 void HandleUpdateReadyMessage()
 {
     if (g_app.updates && g_app.notes)
-        g_app.updates->NotifyPrepared(
-            [](std::optional<Notice> card, bool silent) { card ? g_app.notes->Post(std::move(*card), silent) : g_app.notes->ClearPreparedUpdate(); });
+        g_app.updates->NotifyPrepared([](std::optional<Notice> card, bool silent) {
+            return card ? g_app.notes->Post(std::move(*card), silent) : (g_app.notes->ClearPreparedUpdate(), true);
+        });
 }
 
 void HandleStatusMessage(LPARAM l)
@@ -501,7 +502,7 @@ void MessengerFlashed(const std::wstring& program, DWORD pid, const std::wstring
     if (!hostKey.empty())
         meta.hostKey = hostKey;
     if (m == Messenger::WeChat && g_app.wechat)
-        g_app.wechat->Wake();
+        g_app.wechat->Wake(pid);
     if (g_app.alerts.Flash(m, GetTickCount64(), pid))
         SetTimer(g_app.host, kMessengerTimer, UINT(MessengerAlerts::kWaitMs + 100), nullptr);
 }
@@ -535,7 +536,7 @@ void HandleTaskbarCreated()
     if (g_app.tray)
         g_app.tray->Refresh();
     if (g_app.chrome)
-        g_app.chrome->Enforce();
+        g_app.chrome->OnShellRestart();
     if (g_app.widgets)
         g_app.widgets->OnShellRestart();
 }
@@ -565,6 +566,7 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
     case WM_ATRIUM_AGENT_DRAG_OVER: HandleAgentDragOverMessage(w); return true;
     case WM_ATRIUM_AGENT_DRAG_LEAVE: HandleAgentDragLeaveMessage(w); return true;
     case WM_ATRIUM_AGENT_DROP_FILES: HandleAgentDropFilesMessage(l); return true;
+    case WM_LISTENER_ACCESS: ApplyShellSettings(g_app.displaySettings); return true;
     default: return false;
     }
 }

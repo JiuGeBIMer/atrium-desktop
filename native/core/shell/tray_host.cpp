@@ -556,16 +556,28 @@ void TrayHost::KeepFirst()
     if (shellPid != yieldPolicy_.shellPid) {
         if (yieldPolicy_.OnShellPid(shellPid, HasStartAllBackModule(shellPid), StartAllBackDisabled()))
             yielded_ = false, dirty_ = true;
+        else if (yieldPolicy_.Reason() == TrayHostYieldReason::RapidLoss)
+            yielded_ = true;
     } else if (yieldPolicy_.hasStartAllBackModule && yieldPolicy_.OnStartAllBackActive(ShouldYieldToStartAllBack(true, StartAllBackDisabled()))) {
         yielded_ = false, dirty_ = true;
         Log(L"tray host: StartAllBack disabled for current user; resuming");
     }
     HWND first = FindWindowW(L"Shell_TrayWnd", nullptr);
+    const ULONGLONG now = GetTickCount64();
     if (yieldPolicy_.hasStartAllBack) {
         yielded_ = true;
         KillTimer(w, kRecollectTimer);
         if (!wasYieldedBefore)
             Log(L"tray host: StartAllBack detected in explorer.exe (pid %lu); yielding", shellPid), dirty_ = true;
+        if (first == w || (GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
+            SetWindowPos(w, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            first = FindWindowW(L"Shell_TrayWnd", nullptr);
+        }
+    } else if (yieldPolicy_.reason == TrayHostYieldReason::RapidLoss && now < yieldPolicy_.retryAt) {
+        yielded_ = true;
+        KillTimer(w, kRecollectTimer);
+        if (!wasYieldedBefore)
+            dirty_ = true;
         if (first == w || (GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
             SetWindowPos(w, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             first = FindWindowW(L"Shell_TrayWnd", nullptr);
@@ -582,7 +594,7 @@ void TrayHost::KeepFirst()
             Log(L"tray host: another program's tray (pid %lu) is in front: left there", owner);
         }
     } else {
-        HandleExplorerFront(w, GetTickCount64(), wasYieldedBefore);
+        HandleExplorerFront(w, now, wasYieldedBefore);
     }
     FinishKeepFirst(first, shell, shellPid, wasYieldedBefore);
 }

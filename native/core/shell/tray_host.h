@@ -63,11 +63,15 @@ struct TrayHostYieldPolicy {
     static constexpr int kRapidLossLimit = 6;
 
     DWORD shellPid = 0;
+    DWORD lastActiveShellPid = 0;
     bool hasStartAllBackModule = false;
     bool hasStartAllBack = false;
     ULONGLONG lossWindowStart = 0;
     ULONGLONG lastLossAt = 0;
     ULONGLONG retryAt = 0;
+    ULONGLONG lastPidChangeAt = 0;
+    ULONGLONG lastActiveShellAt = 0;
+    int pidChurns = 0;
     int rapidLosses = 0;
     int backoffStep = 0;
     TrayHostYieldReason reason = TrayHostYieldReason::None;
@@ -75,22 +79,67 @@ struct TrayHostYieldPolicy {
     bool Yielded() const { return reason != TrayHostYieldReason::None; }
     TrayHostYieldReason Reason() const { return reason; }
 
-    bool OnShellPid(DWORD pid, bool hasModule, bool disabledForCurrentUser)
+    bool OnShellPid(DWORD pid, bool hasModule, bool disabledForCurrentUser, ULONGLONG now = GetTickCount64())
     {
         if (pid == shellPid)
             return false;
+        const bool wasStartAllBack = hasStartAllBack;
+        const bool wasYielded = Yielded();
+        const bool hadUnexpiredRapidLoss = (reason == TrayHostYieldReason::RapidLoss && now < retryAt);
+        const ULONGLONG prevRetryAt = retryAt;
         shellPid = pid;
+        if (pid == 0) {
+            hasStartAllBackModule = false;
+            hasStartAllBack = false;
+            lossWindowStart = 0;
+            lastLossAt = 0;
+            rapidLosses = 0;
+            backoffStep = 0;
+            // Preserve lastActiveShellPid / pidChurns and active RapidLoss cooldown across Explorer crash->restart gap.
+            if (hadUnexpiredRapidLoss)
+                return false;
+            retryAt = 0;
+            reason = TrayHostYieldReason::None;
+            return wasYielded;
+        }
+        const bool rapidChurn = !wasStartAllBack && lastActiveShellPid != 0 && pid != lastActiveShellPid && lastActiveShellAt != 0 &&
+                                now >= lastActiveShellAt && now - lastActiveShellAt < 15000;
+        const bool stablePeriod = lastActiveShellAt != 0 && now >= lastActiveShellAt && now - lastActiveShellAt >= 30000;
+        lastPidChangeAt = now;
+        lastActiveShellPid = pid;
+        lastActiveShellAt = now;
         hasStartAllBackModule = hasModule;
         const bool active = ShouldYieldToStartAllBack(hasModule, disabledForCurrentUser);
         hasStartAllBack = active;
         lossWindowStart = 0;
         lastLossAt = 0;
-        retryAt = 0;
         rapidLosses = 0;
         backoffStep = 0;
-        const bool wasYielded = Yielded();
-        reason = active ? TrayHostYieldReason::StartAllBack : TrayHostYieldReason::None;
-        return wasYielded && !active;
+        if (active) {
+            pidChurns = 0;
+            retryAt = 0;
+            reason = TrayHostYieldReason::StartAllBack;
+            return false;
+        }
+        if (rapidChurn) {
+            pidChurns = std::min(pidChurns + 1, 10);
+            if (pidChurns >= 2) {
+                const ULONGLONG cooldown = pidChurns >= 3 ? 30000 : 10000;
+                retryAt = std::max(hadUnexpiredRapidLoss ? prevRetryAt : 0ULL, now + cooldown);
+                reason = TrayHostYieldReason::RapidLoss;
+                return false;
+            }
+        } else if (stablePeriod || wasStartAllBack) {
+            pidChurns = 0;
+        }
+        if (hadUnexpiredRapidLoss && !wasStartAllBack) {
+            reason = TrayHostYieldReason::RapidLoss;
+            retryAt = prevRetryAt;
+            return false;
+        }
+        retryAt = 0;
+        reason = TrayHostYieldReason::None;
+        return wasYielded;
     }
 
     bool OnShellPid(DWORD pid, bool startAllBack) { return OnShellPid(pid, startAllBack, false); }

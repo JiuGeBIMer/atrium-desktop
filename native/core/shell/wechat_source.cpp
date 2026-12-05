@@ -360,10 +360,81 @@ OpenAttempt TryOpenChatInWindow(IUIAutomation* uia, IUIAutomationCondition* cell
 
 } // namespace
 
+bool IsGenericWeChatAutomationId(std::wstring_view id)
+{
+    if (id.empty())
+        return true;
+    constexpr const wchar_t* kGeneric[] = {L"session_item", L"chat_item", L"item", L"chatsessioncell", L"mmui::chatsessioncell", L"session_cell"};
+    return std::ranges::any_of(
+        kGeneric, [&](const wchar_t* g) { return std::ranges::equal(id, std::wstring_view(g), [](wchar_t a, wchar_t b) { return towlower(a) == b; }); });
+}
+
+void NormalizeWeChatRows(std::vector<std::pair<std::wstring, WeChatRow>>& rows, std::set<std::wstring>* persistentCollisions)
+{
+    // If multiple distinct chats share the same AutomationId (e.g. WeChat 4.x Qt rows), fall back to
+    // chat name as key; then deduplicate repeated cells with the same key so one cannot reset another.
+    std::map<std::wstring, std::wstring> firstChatByKey;
+    std::set<std::wstring> collidingKeys;
+    for (const auto& [rawKey, r] : rows) {
+        if (rawKey.empty() || IsGenericWeChatAutomationId(rawKey))
+            continue;
+        auto [it, inserted] = firstChatByKey.emplace(rawKey, r.chat);
+        if (!inserted && it->second != r.chat) {
+            collidingKeys.insert(rawKey);
+            if (persistentCollisions && persistentCollisions->size() < 256)
+                persistentCollisions->insert(rawKey);
+        }
+    }
+    std::vector<std::pair<std::wstring, WeChatRow>> out;
+    out.reserve(rows.size());
+    std::map<std::wstring, size_t> indexByKey;
+    for (auto& [rawKey, r] : rows) {
+        const bool knownCollision = collidingKeys.contains(rawKey) || (persistentCollisions && persistentCollisions->contains(rawKey));
+        std::wstring key = (rawKey.empty() || IsGenericWeChatAutomationId(rawKey) || knownCollision) ? r.chat : rawKey;
+        if (key.empty())
+            continue;
+        if (const auto it = indexByKey.find(key); it != indexByKey.end()) {
+            WeChatRow& prev = out[it->second].second;
+            prev.unread = std::max(prev.unread, r.unread);
+            if (prev.summary.empty())
+                prev.summary = r.summary;
+            prev.muted = prev.muted || r.muted;
+            prev.collapsed = prev.collapsed || r.collapsed;
+            prev.official = prev.official || r.official;
+            prev.selfSent = prev.selfSent && r.selfSent;
+            continue;
+        }
+        indexByKey[key] = out.size();
+        out.emplace_back(std::move(key), std::move(r));
+    }
+    rows = std::move(out);
+}
+
+bool HasWeChatUnreadIncrease(const std::vector<std::pair<std::wstring, WeChatRow>>& rows, bool blockOfficial,
+                             const std::map<std::wstring, WeChatChatState>& states)
+{
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const auto& [key, r] = rows[i];
+        const bool suppressed = r.muted || r.collapsed || (blockOfficial && r.official);
+        if (suppressed || r.selfSent)
+            continue;
+        const auto old = states.find(key);
+        const bool seenBefore = old != states.end();
+        const int oldUnread = seenBefore ? old->second.unread : 0;
+        // A chat not seen before counts only at the top of the list, where a new message puts it.
+        const bool countRose = seenBefore ? r.unread > oldUnread : (r.unread > 0 && i < 3);
+        const bool summaryChanged = seenBefore && !r.summary.empty() && r.summary != old->second.summary;
+        if (countRose || (summaryChanged && r.unread >= 99 && oldUnread >= 99))
+            return true;
+    }
+    return false;
+}
+
 std::vector<Notice> DiffWeChatRows(const std::vector<std::pair<std::wstring, WeChatRow>>& rows, bool baseline, bool blockOfficial,
                                    std::map<std::wstring, WeChatChatState>& states, bool allowOpenSummary)
 {
     std::vector<Notice> events;
+    const bool anyUnreadIncrease = HasWeChatUnreadIncrease(rows, blockOfficial, states);
     for (size_t i = 0; i < rows.size(); ++i) {
         const auto& [key, r] = rows[i];
         auto old = states.find(key);
@@ -376,10 +447,10 @@ std::vector<Notice> DiffWeChatRows(const std::vector<std::pair<std::wstring, WeC
         const bool summaryChanged = seenBefore && !r.summary.empty() && r.summary != old->second.summary;
         const bool saturatedRose = summaryChanged && r.unread >= 99 && oldUnread >= 99;
         // An open chat in an unfocused WeChat window keeps unread == 0 while its preview updates. Only
-        // as WeChat flashes for it (allowOpenSummary): a message of one's own, sent from the phone,
-        // changes the preview the same way, without a flash (#293).
-        const bool openSummaryRose = allowOpenSummary && summaryChanged && oldUnread == 0 && r.unread == 0;
-        const bool rose = baseline && !suppressed && (countRose || saturatedRose || openSummaryRose);
+        // when WeChat flashes without another unread increase (phone-sent replies in open chats have no
+        // flash of their own: #293, #306).
+        const bool openSummaryRose = allowOpenSummary && !anyUnreadIncrease && summaryChanged && oldUnread == 0 && r.unread == 0;
+        const bool rose = baseline && !suppressed && !r.selfSent && (countRose || saturatedRose || openSummaryRose);
         // Not gated on baseline: WeChat in front clears it, and reading happens there (#79).
         const bool read = seenBefore && oldUnread > 0 && r.unread == 0;
         if (rose || read) {
@@ -454,9 +525,10 @@ int ComputeWeChatBadgeUnread(const std::vector<std::pair<std::wstring, WeChatRow
 
 namespace {
 
-void UpdateUnread(const std::vector<std::pair<std::wstring, WeChatRow>>& rows, bool baseline, bool allowOpenSummary, bool blockOfficial, bool postCards,
+bool UpdateUnread(const std::vector<std::pair<std::wstring, WeChatRow>>& rows, bool baseline, bool allowOpenSummary, bool blockOfficial, bool postCards,
                   DWORD pid, const std::wstring& exe, HWND notify, UINT msg, std::map<std::wstring, WeChatChatState>& states)
 {
+    bool postedAlert = false;
     for (Notice& ev : DiffWeChatRows(rows, baseline, blockOfficial, states, allowOpenSummary)) {
         if (!postCards)
             continue;
@@ -471,9 +543,12 @@ void UpdateUnread(const std::vector<std::pair<std::wstring, WeChatRow>>& rows, b
                 n->action = L"app:" + exe;
         }
         const bool rose = n->unread;
-        if (PostOwned(notify, msg, 0, std::move(n)) && rose)
+        if (PostOwned(notify, msg, 0, std::move(n)) && rose) {
+            postedAlert = true;
             Log(L"wechat: new message (pid %lu)", pid);
+        }
     }
+    return postedAlert;
 }
 
 void ReadRow(IUIAutomationElement* e, std::vector<std::pair<std::wstring, WeChatRow>>& rows)
@@ -501,7 +576,7 @@ void ReadRow(IUIAutomationElement* e, std::vector<std::pair<std::wstring, WeChat
             itemStatus = status;
         SysFreeString(status);
         WeChatRow r = ParseWeChatRow(name, fallback, itemStatus);
-        std::wstring key = id && *id ? id : r.chat;
+        std::wstring key = (id && *id && !IsGenericWeChatAutomationId(id)) ? id : r.chat;
         if (!r.chat.empty())
             rows.emplace_back(std::move(key), std::move(r));
     }
@@ -779,6 +854,7 @@ struct WeChatSource::WeChatInstance {
     std::vector<HeldRow> held;
     std::map<std::wstring, WeChatChatState> states;
     std::map<std::wstring, int> ackedUnread;
+    std::set<std::wstring> collidingRowIds;
     std::unique_ptr<WeChatDbReader> dbReader;
     bool usingDb = false;
     bool baseline = false;
@@ -791,6 +867,9 @@ struct WeChatSource::WeChatInstance {
     ULONGLONG lastRead = 0;
     ULONGLONG lastForegroundTick = 0;
     ULONGLONG followUpTick = 0;
+    ULONGLONG lastFlashAt = 0;
+    ULONGLONG openSummaryFlashTick = 0;
+    bool flashWake = false;
     bool sampledWhileBusy = false;
     WeChatBusyState prevBusy = WeChatBusyState::None;
 };
@@ -804,8 +883,6 @@ struct WeChatSource::LoopState {
     ULONGLONG tick = 0;
     uint32_t openLoggedMask = 0;
     bool wasRunning = false;
-    bool flashWake = false;
-    bool recentFlash = false;
 
     void RefreshProcesses(UiaWindowWake& windows, ULONGLONG nowTick)
     {
@@ -891,29 +968,25 @@ void WeChatSource::HandlePendingOpen(IUIAutomation* uia, IUIAutomationCondition*
 }
 
 void WeChatSource::PublishInstanceRows(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy, bool mainForeground,
-                                       const std::vector<std::pair<std::wstring, WeChatRow>>& rows, int nextState)
+                                       const std::vector<std::pair<std::wstring, WeChatRow>>& rawRows, int nextState, bool flashWake)
 {
+    std::vector<std::pair<std::wstring, WeChatRow>> rows = rawRows;
+    NormalizeWeChatRows(rows, &inst.collidingRowIds);
     inst.state = nextState;
     inst.reading = true;
     // In ForegroundShown suppress all alerts; on first ForegroundShown -> None read, sync open-chat
     // summary silently while still delivering real unread 0 -> 1 messages arriving right after switching away.
     const bool syncOnly = busy == WeChatBusyState::ForegroundShown;
-    bool hasUnreadIncrease = false;
-    if (!mainForeground && inst.foregroundAckPending && inst.baseline) {
-        for (const auto& [chatKey, row] : rows) {
-            if (row.muted || (blockOfficial_ && row.official))
-                continue;
-            const auto prevIt = inst.states.find(chatKey);
-            const int prevUnread = prevIt != inst.states.end() ? prevIt->second.unread : 0;
-            if (row.unread > prevUnread) {
-                hasUnreadIncrease = true;
-                break;
-            }
-        }
-    }
-    UpdateUnread(rows, inst.baseline && !syncOnly, !inst.pendingForegroundSync && loop.recentFlash, blockOfficial_, postCards_, inst.pid, inst.exe, notify_,
-                 msg_, inst.states);
-    const bool flashSinceForeground = loop.flashWake || lastFlash_.load() > inst.lastForegroundTick;
+    const bool hasUnreadIncrease = (!mainForeground && inst.baseline) ? HasWeChatUnreadIncrease(rows, blockOfficial_, inst.states) : false;
+    const bool freshFlash =
+        inst.openSummaryFlashTick != 0 && loop.tick >= inst.openSummaryFlashTick && loop.tick - inst.openSummaryFlashTick < kOpenSummaryFlashMs;
+    const bool allowOpenSummary = !inst.pendingForegroundSync && freshFlash && !hasUnreadIncrease;
+    const bool postedAlert =
+        UpdateUnread(rows, inst.baseline && !syncOnly, allowOpenSummary, blockOfficial_, postCards_, inst.pid, inst.exe, notify_, msg_, inst.states);
+    if (postedAlert ||
+        (inst.openSummaryFlashTick != 0 && loop.tick >= inst.openSummaryFlashTick && loop.tick - inst.openSummaryFlashTick >= kOpenSummaryFlashMs))
+        inst.openSummaryFlashTick = 0;
+    const bool flashSinceForeground = flashWake || inst.lastFlashAt > inst.lastForegroundTick;
     const bool acknowledgeAll = mainForeground || (inst.foregroundAckPending && !flashSinceForeground && !hasUnreadIncrease);
     inst.unread = ComputeWeChatBadgeUnread(rows, blockOfficial_, acknowledgeAll, inst.ackedUnread);
     inst.baseline = true;
@@ -922,7 +995,7 @@ void WeChatSource::PublishInstanceRows(WeChatInstance& inst, const LoopState& lo
     inst.foregroundAckPending = false;
 }
 
-bool WeChatSource::PollInstanceDb(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy, bool mainForeground)
+bool WeChatSource::PollInstanceDb(WeChatInstance& inst, const LoopState& loop, WeChatBusyState busy, bool mainForeground, bool flashWake)
 {
     if (!inst.dbReader)
         inst.dbReader = std::make_unique<WeChatDbReader>();
@@ -938,7 +1011,7 @@ bool WeChatSource::PollInstanceDb(WeChatInstance& inst, const LoopState& loop, W
         }
         if (inst.state != 4)
             Log(L"wechat: reading pid %lu local database (%zu sessions)", inst.pid, rows.size());
-        PublishInstanceRows(inst, loop, busy, mainForeground, rows, 4);
+        PublishInstanceRows(inst, loop, busy, mainForeground, rows, 4, flashWake);
         return true;
     }
     if (inst.usingDb) {
@@ -988,7 +1061,7 @@ bool WeChatSource::PollInstance(IUIAutomation* uia, IUIAutomationCondition* cell
                                     inst.lastRead,
                                     inst.busyUntilTick,
                                     inst.sampledWhileBusy,
-                                    loop.flashWake,
+                                    inst.flashWake,
                                     inst.followUpTick,
                                     breakCooldown};
     const WeChatThrottleOutput out = EvaluateWeChatThrottle(input);
@@ -999,8 +1072,9 @@ bool WeChatSource::PollInstance(IUIAutomation* uia, IUIAutomationCondition* cell
         nextWaitMs = std::min(nextWaitMs, out.waitMs);
         return out.requeueFlashWake;
     }
+    const bool flashWake = std::exchange(inst.flashWake, false);
     inst.lastRead = loop.tick;
-    if (wantDb && PollInstanceDb(inst, loop, busy, mainForeground))
+    if (wantDb && PollInstanceDb(inst, loop, busy, mainForeground, flashWake))
         return out.requeueFlashWake;
     std::vector<std::pair<std::wstring, WeChatRow>> rows;
     bool anyHung = false;
@@ -1027,7 +1101,7 @@ bool WeChatSource::PollInstance(IUIAutomation* uia, IUIAutomationCondition* cell
     if (found) {
         if (inst.state < 2 || (inst.state == 3 && !fromHeld))
             Log(L"wechat: reading pid %lu chat list (%zu chats in view)", inst.pid, rows.size());
-        PublishInstanceRows(inst, loop, busy, mainForeground, rows, fromHeld ? 3 : 2);
+        PublishInstanceRows(inst, loop, busy, mainForeground, rows, fromHeld ? 3 : 2, flashWake);
     } else {
         inst.reading = false;
     }
@@ -1051,21 +1125,36 @@ DWORD WeChatSource::StepInstances(IUIAutomation* uia, IUIAutomationCondition* ce
     loop.wasRunning = true;
     std::erase_if(loop.instances, [&](const auto& kv) { return std::ranges::none_of(loop.procs, [&](const auto& p) { return p.first == kv.first; }); });
     loop.cache = cache;
-    loop.tick = tick;
-    loop.flashWake = wakePending_.exchange(false);
-    const ULONGLONG lastFlash = lastFlash_.load();
-    loop.recentFlash = lastFlash && tick - lastFlash < kOpenSummaryFlashMs;
+    const ULONGLONG stepTick = std::max(tick, GetTickCount64());
+    loop.tick = stepTick;
+    wakePending_.store(false);
     bool requeueWake = false;
     int totalUnread = 0;
     int maxState = 0;
     ULONGLONG soonestFollowUp = 0;
     DWORD minThrottleWait = INFINITE;
+    std::map<DWORD, ULONGLONG> pidFlashes;
+    {
+        std::lock_guard lock(flashMu_);
+        pidFlashes.swap(flashByPid_);
+    }
+    const ULONGLONG globalFlash = globalFlash_.exchange(0);
     std::set<DWORD> activeReading;
     std::map<DWORD, int> unreadByPid;
     for (const auto& [pid, program] : loop.procs) {
         WeChatInstance& inst = loop.instances[pid];
         inst.pid = pid;
         inst.exe = program;
+        ULONGLONG newFlash = globalFlash;
+        if (const auto it = pidFlashes.find(pid); it != pidFlashes.end()) {
+            newFlash = std::max(newFlash, it->second);
+            pidFlashes.erase(it);
+        }
+        if (newFlash > inst.lastFlashAt) {
+            inst.lastFlashAt = std::min(newFlash, stepTick);
+            inst.openSummaryFlashTick = inst.lastFlashAt;
+            inst.flashWake = true;
+        }
         if (PollInstance(uia, cells, inst, loop, minThrottleWait))
             requeueWake = true;
         maxState = std::max(maxState, inst.state);
@@ -1076,6 +1165,17 @@ DWORD WeChatSource::StepInstances(IUIAutomation* uia, IUIAutomationCondition* ce
             unreadByPid[pid] = inst.unread;
         }
         totalUnread += inst.unread;
+    }
+    if (!pidFlashes.empty()) {
+        std::lock_guard lock(flashMu_);
+        for (const auto& [pid, ts] : pidFlashes) {
+            if (flashByPid_.size() >= 64)
+                break;
+            if (ts > stepTick || stepTick - ts < kOpenSummaryFlashMs) {
+                ULONGLONG& slot = flashByPid_[pid];
+                slot = std::max(slot, ts);
+            }
+        }
     }
     if (requeueWake)
         wakePending_ = true;
@@ -1106,6 +1206,11 @@ void WeChatSource::Run()
                     Log(L"wechat: WeChat is not running");
                 loop.wasRunning = false;
                 wakePending_ = false;
+                globalFlash_ = 0;
+                {
+                    std::lock_guard lock(flashMu_);
+                    flashByPid_.clear();
+                }
                 loop.instances.clear();
                 PublishStatus({}, {}, 0);
                 WaitForUiaWake(wake_, 6000);

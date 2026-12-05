@@ -3,6 +3,7 @@
 // lasts ten seconds, ends when its window has joined, and all end when the stage changes.
 #pragma once
 
+#include <algorithm>
 #include <climits>
 #include <cstdint>
 #include <map>
@@ -62,9 +63,22 @@ inline bool ShouldTakeStagePicture(bool hasPicture, bool titleBar, int misses, u
     return pictureAgeMs >= StagePictureRetryMs(misses);
 }
 
-inline bool ShouldParkStageWindow(bool parked, bool visible, bool iconic, bool onMonitor, bool transient, bool fillsScreen, bool enabled)
+inline bool IsStageUpdaterStem(std::wstring_view stem)
 {
-    return !parked && visible && !iconic && onMonitor && !transient && !fillsScreen && enabled;
+    if (stem.empty())
+        return false;
+    constexpr const wchar_t* kExact[] = {L"updater",  L"update", L"autoupdate", L"autoupdater", L"googleupdate", L"edgeupdate", L"microsoftedgeupdate",
+                                         L"squirrel", L"ninite", L"winget",     L"wuauclt",     L"usoclient",    L"msiexec"};
+    if (std::ranges::any_of(kExact, [&](const wchar_t* name) { return stem == name; }))
+        return true;
+    constexpr const wchar_t* kSuffixes[] = {L"updater", L"autoupdate", L"_update", L"-update", L".update"};
+    return std::ranges::any_of(kSuffixes, [&](const wchar_t* suffix) { return stem.ends_with(suffix); });
+}
+
+inline bool ShouldParkStageWindow(bool parked, bool visible, bool iconic, bool onMonitor, bool transient, bool fillsScreen, bool enabled,
+                                  bool auxiliaryUpdater = false)
+{
+    return !parked && visible && !iconic && onMonitor && !transient && !fillsScreen && enabled && !auxiliaryUpdater;
 }
 
 class StageOpenIntent {

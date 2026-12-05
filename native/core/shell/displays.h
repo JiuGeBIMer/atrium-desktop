@@ -41,7 +41,8 @@ inline bool IsFullscreenWindowBounds(const RECT& windowRect, const RECT& extende
     };
     if (!covers(windowRect))
         return false;
-    if (!zoomed || (style & WS_CAPTION) != WS_CAPTION)
+    const bool hasAppChrome = (style & WS_CAPTION) == WS_CAPTION || (style & (WS_THICKFRAME | WS_MAXIMIZEBOX)) == (WS_THICKFRAME | WS_MAXIMIZEBOX);
+    if (!zoomed || !hasAppChrome)
         return true;
     return !EqualRect(&workRect, &monitorRect) && covers(extendedFrame);
 }
