@@ -52,6 +52,7 @@ public sealed partial class MainWindow
             .Any(id => id.Length > 0 && !_displays.Any(d => d.Id == id))
             ? Loc.T("The chosen display is disconnected; the primary is used and the choice returns when it reconnects.") : "";
         MainDisplays.FallbackText.Visibility = MainDisplays.FallbackText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateWidthSliderRange();
         _loading = loading;
     }
 
@@ -99,6 +100,7 @@ public sealed partial class MainWindow
     {
         if (_loading || e.AddedItems.Count == 0) return;
         CurrentSettings.DockDisplay = ((DesktopDisplay)e.AddedItems[0]).Id;
+        UpdateWidthSliderRange();
         Changed();
     }
 

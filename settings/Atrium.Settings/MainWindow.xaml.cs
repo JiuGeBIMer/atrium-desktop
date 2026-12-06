@@ -296,7 +296,7 @@ public sealed partial class MainWindow : Window, IDisposable
             panel.Children.Insert(at, tile);
             placed[d.Group] = at + 1;
         }
-        UpdateWidthOptions();
+        UpdateWidthSliderRange();
         AutoWidthSwitch.GotFocus += (_, _) => OnEngage(Loc.T("Fixed width"), true);
         AutoWidthSwitch.LostFocus += (_, _) => OnEngage(Loc.T("Fixed width"), false);
     }
@@ -386,7 +386,7 @@ public sealed partial class MainWindow : Window, IDisposable
         AttentionBounceSwitch.IsOn = CurrentSettings.AttentionBounce;
         BarBadgesSwitch.IsOn = CurrentSettings.BarBadges;
         AutoWidthSwitch.IsOn = CurrentSettings.AutoWidth;
-        UpdateWidthOptions();
+        UpdateWidthSliderRange();
         HoverRiseSwitch.IsOn = CurrentSettings.HoverRise;
         RiseNearSwitch.IsOn = CurrentSettings.RiseNear;
         MagnifyNearSwitch.IsOn = CurrentSettings.MagnifyNear;
@@ -453,6 +453,14 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         if (_loading) return;
         d.Set(CurrentSettings, v);
+        if (d.Group == "width" && CurrentSettings.AutoWidth)
+        {
+            CurrentSettings.AutoWidth = false;
+            bool was = _loading;
+            _loading = true;
+            AutoWidthSwitch.IsOn = false;
+            _loading = was;
+        }
         if (d.Material) MarkCustom();
         Changed();
     }
@@ -562,17 +570,20 @@ public sealed partial class MainWindow : Window, IDisposable
         Changed();
     }
 
-    private void UpdateWidthOptions()
+    private void UpdateWidthSliderRange()
     {
-        _widthTile?.Visibility = CurrentSettings.AutoWidth ? Visibility.Collapsed : Visibility.Visible;
+        if (_widthTile is null) return;
+        double maxWidth = DesktopDisplay.ComputeDisplayWidthLimit(
+            _displays, CurrentSettings.DockDisplayMode, CurrentSettings.DockDisplay, CurrentSettings.BarEdge);
+        bool was = _loading;
+        _loading = true;
+        _widthTile.SetRange(300, maxWidth);
+        _widthTile.SetValue(CurrentSettings.Width);
+        _loading = was;
     }
 
     private void OnClockSecondsToggled(object s, RoutedEventArgs e) => Set(x => x.ShowClockSeconds = ClockSecondsSwitch.IsOn);
-    private void OnAutoWidthToggled(object s, RoutedEventArgs e) => Set(x =>
-    {
-        x.AutoWidth = AutoWidthSwitch.IsOn;
-        UpdateWidthOptions();
-    });
+    private void OnAutoWidthToggled(object s, RoutedEventArgs e) => Set(x => x.AutoWidth = AutoWidthSwitch.IsOn);
     private void OnRiseNearToggled(object s, RoutedEventArgs e) => Set(x => x.RiseNear = RiseNearSwitch.IsOn);
     private void OnMagnifyNearToggled(object s, RoutedEventArgs e) => Set(x => x.MagnifyNear = MagnifyNearSwitch.IsOn);
     private void OnRunningToggled(object s, RoutedEventArgs e) => Set(x => x.ShowRunning = RunningSwitch.IsOn);
@@ -593,7 +604,13 @@ public sealed partial class MainWindow : Window, IDisposable
     private void OnBarReserveToggled(object s, RoutedEventArgs e) => Set(x => x.BarReserve = BarReserveSwitch.IsOn);
     private void OnBarFullscreenHideToggled(object s, RoutedEventArgs e) => Set(x => x.BarFullscreenHide = BarFullscreenHideSwitch.IsOn);
     private void OnStatusStyleChecked(object s, RoutedEventArgs e) { if (s is RadioButton { Tag: string t }) Set(x => x.StatusStyle = t); }
-    private void OnBarEdgeChecked(object s, RoutedEventArgs e) { if (s is RadioButton { Tag: string t }) Set(x => x.BarEdge = t); }
+    private void OnBarEdgeChecked(object s, RoutedEventArgs e)
+    {
+        if (_loading || s is not RadioButton { Tag: string t }) return;
+        CurrentSettings.BarEdge = t;
+        UpdateWidthSliderRange();
+        Changed();
+    }
     private void OnTextColorChecked(object s, RoutedEventArgs e) { if (s is RadioButton { Tag: string t }) Set(x => x.TextColor = t); }
 
     private void Changed()

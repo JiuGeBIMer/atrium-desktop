@@ -30,6 +30,15 @@ public sealed partial class SliderTile : UserControl
         AutomationProperties.SetName(Track, title);
     }
 
+    public void SetRange(double min, double max)
+    {
+        _min = min;
+        _max = Math.Max(min, max);
+        Track.Minimum = _min;
+        Track.Maximum = _max;
+        Refresh(Track.Value);
+    }
+
     // In the inspector: a plain row, no card (lit while in use all the same).
     public bool Flat
     {
