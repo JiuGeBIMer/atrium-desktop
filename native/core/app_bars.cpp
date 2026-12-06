@@ -17,6 +17,7 @@
 #include "shell/desktop_agent_client.h"
 #include "shell/displays.h"
 #include "shell/feishu_source.h"
+#include "shell/game_pause.h"
 #include "shell/games.h"
 #include "shell/ime_status.h"
 #include "shell/messengers.h"
@@ -258,23 +259,66 @@ std::string Utf8(const std::wstring& w)
     return out;
 }
 
-} // namespace
-
-void ApplyShellSettings(const Settings& s)
+void CALLBACK GameProcessExited(PVOID context, BOOLEAN)
 {
-    ApplyTrayHostSetting(g_app.tray.get(), s.trayHost && g_app.shellReady);
-    if (g_app.chrome) {
-        g_app.chrome->SetTaskbarClear(s.hideTaskbarKeepWindow);
-        g_app.chrome->SetTaskbarHidden(s.bar && s.hideTaskbar && g_app.shellReady);
-        const bool hideBanners = s.bar && s.hideBanners && g_app.listener && g_app.listener->AccessAllowed();
-        g_app.chrome->SetBannersHidden(hideBanners);
-        if ((s.bar && (s.hideTaskbar || hideBanners)) || s.trayHost)
-            EnsureGuard(g_app.guard);
+    if (auto* host = static_cast<HWND>(context))
+        PostMessageW(host, WM_GAME_WATCH, 0, 0);
+}
+
+void WatchGameProcess(std::uint32_t pid)
+{
+    if (pid == 0) {
+        ClearGamePauseWatch();
+        return;
+    }
+    if (g_app.gameWatchPid == pid && g_app.gameProcess)
+        return;
+    ClearGamePauseWatch();
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (!h) {
+        Log(L"game-pause: cannot open pid %lu for wait (err=%lu); polling on timer", static_cast<unsigned long>(pid), GetLastError());
+        return;
+    }
+    g_app.gameWatchPid = pid;
+    g_app.gameProcess = h;
+    if (!RegisterWaitForSingleObject(&g_app.gameWait, h, GameProcessExited, g_app.host, INFINITE, WT_EXECUTEONLYONCE)) {
+        Log(L"game-pause: RegisterWaitForSingleObject failed for pid %lu (err=%lu)", static_cast<unsigned long>(pid), GetLastError());
+        ClearGamePauseWatch();
     }
 }
 
-// Applies settings to the bar and the task model.
-void ApplySettings(const Settings& s)
+std::vector<HWND> CollectTrackedWindows()
+{
+    std::vector<HWND> windows;
+    if (!g_app.tasks)
+        return windows;
+    for (const TaskItem& item : g_app.tasks->Snapshot(true))
+        windows.insert(windows.end(), item.windows.begin(), item.windows.end());
+    return windows;
+}
+
+GamePauseStep StepAndWatchGamePause(bool manualResume)
+{
+    const bool enabled = g_app.userSettings.pauseDuringGames;
+    const std::uint32_t detectedPid = enabled ? FindRunningGamePid(CollectTrackedWindows()) : 0;
+    const bool watchedAlive = g_app.gamePause.gamePid != 0 && IsProcessAlive(g_app.gamePause.gamePid, g_app.gameProcess);
+    const GamePauseStep step = StepGamePause(g_app.gamePause, enabled, detectedPid, watchedAlive, manualResume);
+    if (step.watchProcess)
+        WatchGameProcess(step.watchPid);
+    else
+        ClearGamePauseWatch();
+    return step;
+}
+
+void PrepareForGamePauseTransition()
+{
+    if (g_app.notes)
+        g_app.notes->DismissPopup();
+    if (g_app.winKey)
+        g_app.winKey->SetStartMenuOpen(false);
+}
+
+void ApplyEffectiveSettings(const Settings& s, bool refreshDisplays)
 {
     if (SetLanguage(s.language)) {
         if (g_app.widgets)
@@ -299,7 +343,7 @@ void ApplySettings(const Settings& s)
     g_app.tasks->SetPins(s.pins.value_or(std::vector<PinnedApp>{}));
     g_app.tasks->SetShowRunning(s.showRunning);
     ApplyDesktopAndSystemSettings(s);
-    SyncDisplayBars(s);
+    SyncDisplayBars(s, refreshDisplays);
     if (g_app.menuBar) {
         WeatherLocationOverride weatherLoc;
         weatherLoc.manual = s.widgetLocationMode == L"manual";
@@ -312,6 +356,8 @@ void ApplySettings(const Settings& s)
             weatherLoc.lon = lon;
         }
         g_app.menuBar->SetWeatherLocation(weatherLoc);
+        if (refreshDisplays)
+            g_app.menuBar->RefreshDisplays();
         g_app.menuBar->Apply(s.menuBar, ParseMenuBarStyle(s.menuBarStyle), s.menuBarItems, s.menuBarApps);
     }
     if (g_app.barOn != s.bar) {
@@ -321,6 +367,82 @@ void ApplySettings(const Settings& s)
         ForBars([&](Bar& bar) { bar.SetVisible(s.bar); });
         Log(L"modules: bar %s", s.bar ? L"on" : L"off");
     }
+    if (refreshDisplays)
+        UpdateDesktopMonitor(true);
+}
+
+} // namespace
+
+void ClearGamePauseWatch()
+{
+    if (g_app.gameWait) {
+        UnregisterWaitEx(g_app.gameWait, INVALID_HANDLE_VALUE);
+        g_app.gameWait = nullptr;
+    }
+    if (g_app.gameProcess) {
+        CloseHandle(g_app.gameProcess);
+        g_app.gameProcess = nullptr;
+    }
+    g_app.gameWatchPid = 0;
+}
+
+void SyncGamePause(bool manualResume)
+{
+    if (!g_app.displaysReady || g_app.gamePauseUpdating)
+        return;
+    if (!manualResume && !g_app.userSettings.pauseDuringGames && !g_app.gamePause.paused && !g_app.gamePause.manualResumePending &&
+        g_app.gamePause.gamePid == 0)
+        return;
+
+    const GamePauseStep step = StepAndWatchGamePause(manualResume);
+    if (step.action == GamePauseAction::None)
+        return;
+
+    g_app.gamePauseUpdating = true;
+    if (step.action == GamePauseAction::EnterPause) {
+        Log(L"game-pause: pausing Atrium for game pid %lu", static_cast<unsigned long>(g_app.gamePause.gamePid));
+        PrepareForGamePauseTransition();
+        ApplyEffectiveSettings(EffectiveSettingsForRuntime(g_app.userSettings, g_app.gamePause), false);
+    } else {
+        const bool refresh = g_app.displayChangedWhilePaused;
+        g_app.displayChangedWhilePaused = false;
+        Log(L"game-pause: resuming Atrium%s", manualResume ? L" (manual)" : L" (game exited)");
+        ApplyEffectiveSettings(EffectiveSettingsForRuntime(g_app.userSettings, g_app.gamePause), refresh);
+    }
+    g_app.gamePauseUpdating = false;
+}
+
+void ResumeFromGamePause() { SyncGamePause(true); }
+
+void ApplyShellSettings(const Settings& s)
+{
+    ApplyTrayHostSetting(g_app.tray.get(), s.trayHost && g_app.shellReady);
+    if (g_app.chrome) {
+        g_app.chrome->SetTaskbarClear(s.hideTaskbarKeepWindow);
+        g_app.chrome->SetTaskbarHidden(s.bar && s.hideTaskbar && g_app.shellReady);
+        const bool hideBanners = s.bar && s.hideBanners && g_app.listener && g_app.listener->AccessAllowed();
+        g_app.chrome->SetBannersHidden(hideBanners);
+        if ((s.bar && (s.hideTaskbar || hideBanners)) || s.trayHost)
+            EnsureGuard(g_app.guard);
+    }
+}
+
+// Applies settings to the bar and the task model.
+void ApplySettings(const Settings& s)
+{
+    g_app.userSettings = s;
+    SetUserGames(s.stageExcluded);
+    const GamePauseStep step = StepAndWatchGamePause(false);
+    if (step.action == GamePauseAction::EnterPause) {
+        Log(L"game-pause: pausing Atrium for game pid %lu", static_cast<unsigned long>(g_app.gamePause.gamePid));
+        PrepareForGamePauseTransition();
+    } else if (step.action == GamePauseAction::ExitPause) {
+        Log(L"game-pause: resuming Atrium (settings)");
+    }
+    const bool refresh = !g_app.gamePause.paused && g_app.displayChangedWhilePaused;
+    if (!g_app.gamePause.paused)
+        g_app.displayChangedWhilePaused = false;
+    ApplyEffectiveSettings(EffectiveSettingsForRuntime(g_app.userSettings, g_app.gamePause), refresh);
 }
 
 // A popup of the bar's is open: the notification cards keep clear of it.

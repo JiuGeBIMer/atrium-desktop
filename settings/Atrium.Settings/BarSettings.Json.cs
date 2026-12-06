@@ -125,6 +125,7 @@ internal sealed partial class BarSettings
             ["windowPeek"] = WindowPeek,
             ["hideBanners"] = HideBanners,
             ["remoteVisible"] = RemoteVisible,
+            ["pauseDuringGames"] = PauseDuringGames,
             ["winKeyStart"] = WinKeyStart,
             ["winNumbers"] = WinNumbers,
             ["startOnLogin"] = StartOnLogin,
@@ -289,6 +290,7 @@ internal sealed partial class BarSettings
         s.WindowPeek = Flag("windowPeek", f.WindowPeek);
         s.HideBanners = Flag("hideBanners", f.HideBanners);
         s.RemoteVisible = Flag("remoteVisible", f.RemoteVisible);
+        s.PauseDuringGames = Flag("pauseDuringGames", f.PauseDuringGames);
         s.WinKeyStart = Flag("winKeyStart", f.WinKeyStart);
         s.WinNumbers = Flag("winNumbers", f.WinNumbers);
         s.StartOnLogin = Flag("startOnLogin", f.StartOnLogin);

@@ -52,6 +52,7 @@ public sealed partial class SystemPage : UserControl
         WinKeySwitch.IsOn = s.WinKeyStart;
         WinNumbersSwitch.IsOn = s.WinNumbers;
         RemoteVisibleSwitch.IsOn = s.RemoteVisible;
+        PauseDuringGamesSwitch.IsOn = s.PauseDuringGames;
         StartupSwitch.IsOn = s.StartOnLogin;
         UpdateStartupMethodState(s);
 
@@ -118,5 +119,6 @@ public sealed partial class SystemPage : UserControl
     private void OnWinKeyToggled(object sender, RoutedEventArgs e) => Apply(s => s.WinKeyStart = WinKeySwitch.IsOn);
     private void OnWinNumbersToggled(object sender, RoutedEventArgs e) => Apply(s => s.WinNumbers = WinNumbersSwitch.IsOn);
     private void OnRemoteVisibleToggled(object sender, RoutedEventArgs e) => Apply(s => s.RemoteVisible = RemoteVisibleSwitch.IsOn);
+    private void OnPauseDuringGamesToggled(object sender, RoutedEventArgs e) => Apply(s => s.PauseDuringGames = PauseDuringGamesSwitch.IsOn);
     private void OnAdminActionClicked(object sender, RoutedEventArgs e) => AdminActionClicked?.Invoke(sender, e);
 }

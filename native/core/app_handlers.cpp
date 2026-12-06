@@ -393,6 +393,7 @@ bool HandleHostTimer(HWND h, WPARAM w)
         UpdateStatus();
         if (g_app.chrome)
             g_app.chrome->Enforce();
+        SyncGamePause();
         return true;
     }
     if (w == kMessengerTimer) {
@@ -414,6 +415,10 @@ bool HandleHostTimer(HWND h, WPARAM w)
     if (w == kDisplaySettleTimer) {
         KillTimer(h, kDisplaySettleTimer);
         if (g_app.displaysReady) {
+            if (g_app.gamePause.paused) {
+                g_app.displayChangedWhilePaused = true;
+                return true;
+            }
             Log(L"core: displays settled: renderers set up again");
             SyncDisplayBars(g_app.displaySettings, true);
             UpdateDesktopMonitor(true);
@@ -444,6 +449,10 @@ void HandleDisplayOrDpiMessage(HWND h)
 {
     if (!g_app.displaysReady)
         return;
+    if (g_app.gamePause.paused) {
+        g_app.displayChangedWhilePaused = true;
+        return;
+    }
     if (g_app.chrome)
         g_app.chrome->Enforce();
     SyncDisplayBars(g_app.displaySettings, true);
@@ -456,6 +465,10 @@ void HandleDisplayOrDpiMessage(HWND h)
 void HandleSettingChangeMessage(WPARAM w)
 {
     if (w == SPI_SETWORKAREA && g_app.displaysReady) {
+        if (g_app.gamePause.paused) {
+            g_app.displayChangedWhilePaused = true;
+            return;
+        }
         SyncDisplayBars(g_app.displaySettings, true, true);
         UpdateDesktopMonitor(false);
     }
@@ -569,6 +582,7 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
     case WM_ATRIUM_AGENT_DRAG_LEAVE: HandleAgentDragLeaveMessage(w); return true;
     case WM_ATRIUM_AGENT_DROP_FILES: HandleAgentDropFilesMessage(l); return true;
     case WM_LISTENER_ACCESS: ApplyShellSettings(g_app.displaySettings); return true;
+    case WM_GAME_WATCH: SyncGamePause(); return true;
     default: return false;
     }
 }

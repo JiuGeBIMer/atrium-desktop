@@ -27,6 +27,7 @@ add_executable(atrium_unit_tests
     desktop_backdrop_target.cpp
     folder_stack_layout.cpp
     folder_stacks.cpp
+    game_pause.cpp
     genie_mesh.cpp
     genie_quad.cpp
     glass_present_retry.cpp

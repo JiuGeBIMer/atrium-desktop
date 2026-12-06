@@ -3,6 +3,7 @@
 #include "win32_path.h"
 
 #include <shellapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <cwchar>
@@ -247,6 +248,73 @@ bool GameInFront(HMONITOR monitor)
         return false;
     const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(root, GWL_STYLE));
     return IsFullscreenGameBounds(r, mi.rcMonitor, style, IsZoomed(root) != FALSE);
+}
+
+std::uint32_t FindRunningGamePid(const std::vector<HWND>& windows)
+{
+    if (HWND fg = GetForegroundWindow()) {
+        HWND root = GetAncestor(fg, GA_ROOT);
+        if (root && !IsIconic(root)) {
+            DWORD pid = 0;
+            if (GetWindowThreadProcessId(root, &pid) && pid != 0 && pid != GetCurrentProcessId()) {
+                if (Exclusive() || IsGameWindow(root))
+                    return static_cast<std::uint32_t>(pid);
+            }
+        }
+    }
+    for (HWND hwnd : windows) {
+        if (!hwnd || !IsWindow(hwnd))
+            continue;
+        HWND root = GetAncestor(hwnd, GA_ROOT);
+        if (!root)
+            root = hwnd;
+        DWORD pid = 0;
+        if (!GetWindowThreadProcessId(root, &pid) || pid == 0 || pid == GetCurrentProcessId())
+            continue;
+        if (IsGameWindow(root))
+            return static_cast<std::uint32_t>(pid);
+    }
+    return 0;
+}
+
+bool IsProcessAlive(std::uint32_t pid, HANDLE processHandle)
+{
+    if (pid == 0)
+        return false;
+    if (processHandle) {
+        const DWORD wait = WaitForSingleObject(processHandle, 0);
+        if (wait == WAIT_TIMEOUT)
+            return true;
+        if (wait == WAIT_OBJECT_0)
+            return false;
+        DWORD code = 0;
+        return GetExitCodeProcess(processHandle, &code) && code == STILL_ACTIVE;
+    }
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (h) {
+        const DWORD wait = WaitForSingleObject(h, 0);
+        CloseHandle(h);
+        if (wait == WAIT_TIMEOUT)
+            return true;
+        if (wait == WAIT_OBJECT_0)
+            return false;
+    }
+    if (GetLastError() == ERROR_ACCESS_DENIED) {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE)
+            return true;
+        PROCESSENTRY32W pe{sizeof(pe)};
+        bool found = false;
+        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+            if (pe.th32ProcessID == static_cast<DWORD>(pid)) {
+                found = true;
+                break;
+            }
+        }
+        CloseHandle(snap);
+        return found;
+    }
+    return false;
 }
 
 } // namespace atrium

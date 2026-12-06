@@ -32,6 +32,8 @@ struct AppMenuEnv {
     std::function<void(bool)> setBar;
     std::function<void(bool)> setWidgets;
     std::function<void(bool)> setStage;
+    std::function<bool()> pausedForGame;
+    std::function<void()> resumeFromGamePause;
 };
 
 struct AppMenuTarget {

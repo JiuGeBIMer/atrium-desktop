@@ -5,6 +5,7 @@
 #include "host_messages.h"
 #include "notice_actions.h"
 #include "settings.h"
+#include "shell/game_pause.h"
 #include "shell/ime_status.h"
 #include "shell/messengers.h"
 #include "shell/system_status.h"
@@ -136,7 +137,14 @@ struct AppState {
     bool winKeyStart = false, winNumbers = false; // what it watches
     bool widgetsOn = false;
     std::wstring desktopDisplay; // effective setting, also available during display broadcasts
+    Settings userSettings;
     Settings displaySettings;
+    GamePauseState gamePause;
+    bool gamePauseUpdating = false;
+    bool displayChangedWhilePaused = false;
+    std::uint32_t gameWatchPid = 0;
+    HANDLE gameProcess = nullptr;
+    HANDLE gameWait = nullptr;
     std::optional<bool> barOn; // the bar module, as last applied
     int brightness = -1;       // the built-in screen's, from GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS
     HPOWERNOTIFY brightnessNotify = nullptr;
@@ -181,6 +189,9 @@ void ShowOverflow(const std::vector<std::wstring>& keys, RECT anchor);
 void Reorder(const std::wstring& key, int to);
 
 void ApplySettings(const Settings& s);
+void SyncGamePause(bool manualResume = false);
+void ResumeFromGamePause();
+void ClearGamePauseWatch();
 // The tray host and the system taskbar's chrome, which wait for Explorer (g_app.shellReady).
 void ApplyShellSettings(const Settings& s);
 // Signing in, a logon task starts Atrium before Explorer: taking the tray and hiding the taskbar

@@ -31,5 +31,6 @@ constexpr UINT WM_ATRIUM_AGENT_DROP_FILES = WM_APP + 25;
 constexpr UINT WM_ATRIUM_PICK_APPS = WM_APP + 26;
 enum class PickPurpose { MenuBar, Stage };
 constexpr UINT WM_LISTENER_ACCESS = WM_APP + 27; // wParam 1: NotificationListener access is Allowed
+constexpr UINT WM_GAME_WATCH = WM_APP + 28;      // watched game process exited while paused/suppressed
 
 } // namespace atrium

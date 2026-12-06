@@ -1167,6 +1167,9 @@
   "Use “{0}”": "“{0}” kullan",
   "Custom city": "Özel şehir",
   "No apps on the menu bar yet": "Menü çubuğunda henüz uygulama yok",
-  "Choose apps with Add app… to keep their tray icons on the menu bar.": "Tepsi simgelerini menü çubuğunda tutmak için Uygulama ekle… ile uygulama seçin."
+  "Choose apps with Add app… to keep their tray icons on the menu bar.": "Tepsi simgelerini menü çubuğunda tutmak için Uygulama ekle… ile uygulama seçin.",
+  "Pause Atrium during games": "Oyunlar sırasında Atrium'u duraklat",
+  "Suspend Atrium's taskbar, menus, widgets, Stage Manager, and Win-key shortcuts and restore Windows' taskbar while a game runs; Atrium resumes automatically when the game exits.": "Bir oyun çalışırken Atrium'un görev çubuğunu, menülerini, araç takımlarını, Stage Manager'ı ve Win tuşu kısayollarını askıya alır ve Windows görev çubuğunu geri getirir; oyun kapandığında Atrium otomatik olarak devam eder.",
+  "Resume Atrium (paused for game)": "Atrium'u sürdür (oyun için duraklatıldı)"
  }
 }

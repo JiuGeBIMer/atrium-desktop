@@ -120,6 +120,7 @@ void OnTasksChanged()
     WithdrawForegroundMessenger(g_app.alerts, g_app.notes.get(), &g_app.messengerBadges, g_app.wechat.get(), g_app.tray.get(), g_app.tasks.get());
     const std::vector<TaskItem> all = g_app.tasks->Snapshot(true);
     RecordGames(all);
+    SyncGamePause();
     if (g_app.stage)
         g_app.stage->Update(all);
     if (g_app.trayPanel)
@@ -436,6 +437,8 @@ AppMenuEnv MenuEnv()
         SetBarModule,
         SetWidgetsModule,
         SetStageManager,
+        [] { return g_app.gamePause.paused; },
+        ResumeFromGamePause,
     };
 }
 
@@ -464,6 +467,15 @@ void ShowOverflow(const std::vector<std::wstring>& keys, RECT anchor) { ShowOver
 
 void Reorder(const std::wstring& key, int to) { ReorderBarTask(MenuEnv(), key, to); }
 
+void HandleForegroundTaskChange(HWND)
+{
+    if (WithdrawForegroundMessenger(g_app.alerts, g_app.notes.get(), &g_app.messengerBadges, g_app.wechat.get(), g_app.tray.get(), g_app.tasks.get()) &&
+        g_app.host)
+        PostMessageW(g_app.host, WM_BADGES, 0, 0);
+    if (g_app.host)
+        PostMessageW(g_app.host, WM_GAME_WATCH, 1, 0);
+}
+
 void InitializeSubsystems(HINSTANCE instance, Settings& settings)
 {
     StartShellLaunch();
@@ -479,11 +491,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
         GetWindowThreadProcessId(window, &pid);
         MessengerFlashed(ProgramOf(window), pid);
     });
-    g_app.tasks->SetOnForeground([](HWND) {
-        if (WithdrawForegroundMessenger(g_app.alerts, g_app.notes.get(), &g_app.messengerBadges, g_app.wechat.get(), g_app.tray.get(), g_app.tasks.get()) &&
-            g_app.host)
-            PostMessageW(g_app.host, WM_BADGES, 0, 0);
-    });
+    g_app.tasks->SetOnForeground(HandleForegroundTaskChange);
     g_app.catalog = std::make_unique<AppCatalog>(g_app.host, WM_CATALOG);
     g_app.start = std::make_unique<StartMenu>(instance, *g_app.tasks, *g_app.catalog);
     MakeExtras(instance);
@@ -668,6 +676,7 @@ void ShutdownApp(HANDLE mutex, std::thread& startupThread)
 {
     g_app.desktopAgentStopping.store(true);
     g_app.displaysReady = false;
+    ClearGamePauseWatch();
     if (g_app.tray)
         g_app.tray->SetDesktopAgent(nullptr);
     if (g_app.desktopAgent) {

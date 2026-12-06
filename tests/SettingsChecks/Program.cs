@@ -123,7 +123,15 @@ Require(!dragMergeOff.StageDragMerge && !BarSettings.FromJson(dragMergeOff.ToJso
         !BarSettings.FromJson([], dragMergeOff).StageDragMerge &&
         !BarSettings.FromJson(JsonNode.Parse("""{"stageDragMerge":"bad"}""")!.AsObject(), dragMergeOff).StageDragMerge &&
         !new BarSettings().SameAs(dragMergeOff),
-    "Turning Stage Manager drag merge off must survive round trips, partial updates, malformed values and mark settings dirty.");
+    "Stage Manager drag-to-group off survives round trips, partial updates, and malformed values.");
+var pauseDuringGamesOn = BarSettings.FromJson(JsonNode.Parse("""{"pauseDuringGames":true}""")!.AsObject(), new());
+Require(!new BarSettings().PauseDuringGames && !BarSettings.FromJson([], new()).PauseDuringGames &&
+        pauseDuringGamesOn.PauseDuringGames &&
+        BarSettings.FromJson(pauseDuringGamesOn.ToJson(), new()).PauseDuringGames &&
+        BarSettings.FromJson([], pauseDuringGamesOn).PauseDuringGames &&
+        BarSettings.FromJson(JsonNode.Parse("""{"pauseDuringGames":"bad"}""")!.AsObject(), pauseDuringGamesOn).PauseDuringGames &&
+        !new BarSettings().SameAs(pauseDuringGamesOn),
+    "PauseDuringGames defaults off and survives round trips, partial updates, malformed values, and dirty comparison.");
 var wechatDbOn = BarSettings.FromJson(JsonNode.Parse("""{"wechatReadDb":true}""")!.AsObject(), new());
 Require(!new BarSettings().WeChatReadDb && !BarSettings.FromJson([], new()).WeChatReadDb && wechatDbOn.WeChatReadDb &&
         BarSettings.FromJson(wechatDbOn.ToJson(), new()).WeChatReadDb && !new BarSettings().SameAs(wechatDbOn) &&

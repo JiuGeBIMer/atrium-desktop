@@ -293,6 +293,8 @@ void Notifications::PanelsChanged()
         Layout(Mode::Center); // also follow primary-display and work-area changes
 }
 
+void Notifications::DismissPopup() { HidePopup(L"game-pause"); }
+
 void Notifications::HidePopup(const wchar_t* why)
 {
     pendingPresentedUpdateGen_ = 0;

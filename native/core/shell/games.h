@@ -39,5 +39,9 @@ bool IsGameWindow(HWND window);
 std::wstring GameListEntry(HWND window);
 // The window in front on `monitor` is a game filling it (or the screen is held exclusively).
 bool GameInFront(HMONITOR monitor);
+// Returns the PID of the foreground exclusive/game window or any open game window among `windows`.
+std::uint32_t FindRunningGamePid(const std::vector<HWND>& windows);
+// True while `pid` is still running (`processHandle` avoids reopening when already watched).
+bool IsProcessAlive(std::uint32_t pid, HANDLE processHandle = nullptr);
 
 } // namespace atrium

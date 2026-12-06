@@ -46,6 +46,7 @@ enum MenuCmd : UINT {
     CmdStageAdd,
     CmdRunAs,
     CmdProperties,
+    CmdResumeGamePause,
 };
 constexpr int kCmdRecent = 2000;
 constexpr int kCmdExtra = 4000;
@@ -291,7 +292,16 @@ void ShowBarContextMenu(const AppMenuEnv& env, POINT pt)
     const bool widgetsOn = env.widgetsOn();
     const bool barOn = env.barOn();
     const bool stageOn = env.stage && env.stage->Enabled();
-    std::vector<MenuEntry> entries = {{Tr(L"Appearance Settings…"), CmdSettings}, {}, {Tr(L"Show Desktop"), CmdDesktop}, {Tr(L"Task Manager"), CmdTaskManager}};
+    const bool gamePaused = env.pausedForGame && env.pausedForGame();
+    std::vector<MenuEntry> entries;
+    if (gamePaused && env.resumeFromGamePause) {
+        entries.push_back({Tr(L"Resume Atrium (paused for game)"), CmdResumeGamePause});
+        entries.push_back({});
+    }
+    entries.push_back({Tr(L"Appearance Settings…"), CmdSettings});
+    entries.push_back({});
+    entries.push_back({Tr(L"Show Desktop"), CmdDesktop});
+    entries.push_back({Tr(L"Task Manager"), CmdTaskManager});
     if (widgetsOn)
         entries.push_back({Tr(L"Add Widgets…"), CmdWidgets});
     entries.push_back({});
@@ -302,6 +312,10 @@ void ShowBarContextMenu(const AppMenuEnv& env, POINT pt)
     entries.push_back({Tr(L"Quit Atrium"), CmdExit});
     env.menu->Open(std::move(entries), pt, BarMenuPlace(env.activeBar(), false), [env](int cmd) {
         switch (cmd) {
+        case CmdResumeGamePause:
+            if (env.resumeFromGamePause)
+                env.resumeFromGamePause();
+            break;
         case CmdSettings: env.openSettings(nullptr); break;
         case CmdWidgets: env.openSettings(L"widgets"); break;
         case CmdToggle: env.setBar(!env.barOn()); break;
