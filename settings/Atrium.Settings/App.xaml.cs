@@ -64,9 +64,19 @@ public partial class App : Application
         catch (UnauthorizedAccessException) { }
     }
 
+    internal static void SyncWinUiLanguage()
+    {
+        try
+        {
+            Microsoft.Windows.Globalization.ApplicationLanguages.PrimaryLanguageOverride = Loc.Tag;
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException or ArgumentException) { }
+    }
+
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         Loc.Load(); // also before the single-instance lookup: the title follows the language
+        SyncWinUiLanguage();
         // Single instance: a second launch (tray menu, double click) brings the
         // existing window to the front instead of opening another one.
         string mutexName = @"Local\Atrium.Settings" + (ThemeOverride == null ? "" : "." + ThemeOverride);
@@ -111,6 +121,7 @@ public partial class App : Application
     // was on its way, so the new window can show them as unsaved.
     internal static void ReloadWindow(int page, BarSettings? current = null, BarSettings? saved = null)
     {
+        SyncWinUiLanguage();
         _pendingCurrent = current?.Clone();
         _pendingSaved = saved?.Clone();
         var old = CurrentWindow;

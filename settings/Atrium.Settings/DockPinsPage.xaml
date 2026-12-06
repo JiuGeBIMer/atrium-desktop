@@ -42,11 +42,8 @@
                                 <TextBlock Grid.Column="2" VerticalAlignment="Center" Text="{x:Bind Title}"
                                            Style="{StaticResource RowTitleStyle}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
                                 <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                                    <ComboBox SelectedIndex="{x:Bind LaunchMode, Mode=TwoWay}" Width="146" Margin="0,0,8,0"
-                                              AutomationProperties.Name="{x:Bind LaunchName}">
-                                        <ComboBoxItem Content="Open existing window" Margin="0,0,0,4" />
-                                        <ComboBoxItem Content="Allow multiple windows" />
-                                    </ComboBox>
+                                    <ComboBox ItemsSource="{x:Bind LaunchModes}" SelectedIndex="{x:Bind LaunchMode, Mode=TwoWay}"
+                                              Width="146" Margin="0,0,8,0" AutomationProperties.Name="{x:Bind LaunchName}" />
                                     <Button Style="{StaticResource IconButtonStyle}" Click="{x:Bind MoveUp}"
                                             IsEnabled="{x:Bind CanUp, Mode=OneWay}" AutomationProperties.Name="{x:Bind UpName}"
                                             Tag="up" ToolTipService.ToolTip="Move up">

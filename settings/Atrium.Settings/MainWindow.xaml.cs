@@ -110,6 +110,7 @@ public sealed partial class MainWindow : Window, IDisposable
         });
         BindPages();
         Title = App.WindowTitle;
+        RootGrid.Language = Loc.Tag;
         Loc.Localize(RootGrid);
         // The inspector lives in its own ScrollViewer; localize it directly as
         // well, and again when a page (re)appears below.
@@ -718,7 +719,7 @@ public sealed partial class MainWindow : Window, IDisposable
                 return false;
             }
         }
-        else if (!result.Succeeded) { ShowMessage(InfoBarSeverity.Error, Loc.T("Could not save"), result.Error ?? "error"); return false; }
+        else if (!result.Succeeded) { ShowMessage(InfoBarSeverity.Error, Loc.T("Could not save"), result.Error ?? Loc.T("Could not save")); return false; }
         else { _session.ApplyCommitSuccess(sent, result.InstanceId, result.Revision); }
         // The settings window's XAML is Chinese source text: re-create it in
         // the new language, carrying edits made while the save was in flight.

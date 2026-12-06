@@ -236,7 +236,7 @@ public sealed partial class MainWindow
         switch (id)
         {
             case "ime": return label("中");
-            case "clock": return label(DateTime.Now.ToString(Loc.English ? "ddd MMM d  h:mm tt" : "M月d日 ddd  HH:mm"));
+            case "clock": return label(DateTime.Now.ToString(Loc.English ? "ddd MMM d  h:mm tt" : "M月d日 ddd  HH:mm", Loc.DateCulture));
             case "weather":
                 row.Children.Add(SunGlyph(16, ink));
                 row.Children.Add(label("23°"));

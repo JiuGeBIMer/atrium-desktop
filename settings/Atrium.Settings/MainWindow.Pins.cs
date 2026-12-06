@@ -23,6 +23,7 @@ public sealed partial class PinVm : INotifyPropertyChanged
         DownName = Loc.F("Move down {0}", Title);
         RemoveName = Loc.F("Remove {0}", Title);
         LaunchName = Loc.F("Launch mode {0}", Title);
+        LaunchModes = [Loc.T("Open existing window"), Loc.T("Allow multiple windows")];
     }
 
     internal PinnedApp Pin { get; private set; }
@@ -31,6 +32,7 @@ public sealed partial class PinVm : INotifyPropertyChanged
     public string DownName { get; }
     public string RemoveName { get; }
     public string LaunchName { get; }
+    public IReadOnlyList<string> LaunchModes { get; }
     public int LaunchMode
     {
         get => Pin.AllowsMultipleWindows(_resolvedPath) ? 1 : 0;
