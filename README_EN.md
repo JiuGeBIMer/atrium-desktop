@@ -7,7 +7,7 @@
 <p align="center">
   <b>More than a desktop theme.</b><br>
   Windows as you know it, with a pane of real-time refracting liquid glass,<br>
-  and one design language joining the taskbar, start menu, Launchpad, control centre, notifications and widgets.
+  and one design language joining the taskbar, menu bar, start menu, Launchpad, control centre, notifications and widgets.
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@ The Windows desktop is several generations of design stacked on top of each othe
 - **Same habits**: pinning apps, switching windows, right-click menus and dropping a file on an app's icon to open it all work as before.
 - **One glass**: the bar, panels, menus, notifications and widgets share one material that shows the desktop behind it in real time.
 - **One design language**: corners, spacing, type and motion follow one set of rules, and the same control feels the same wherever it appears.
-- **Three independent modules**: the taskbar, desktop widgets and Stage Manager turn on and off on their own. Use just one if you like.
+- **Four independent modules**: the taskbar, the menu bar, desktop widgets and Stage Manager turn on and off on their own. Use just one if you like.
 - **Multilingual interface**: choose 简体中文, English, Русский, Türkçe, or Follow Windows under System → Language; the bar, panels, menus, notifications, widgets and settings switch together. Strings live under `locales/`, one JSON file per language; an untranslated key falls back to English.
 - **Clean**: no code injected into system processes, no system files changed, no services, no administrator rights. When you quit, Windows' own taskbar comes back as usual.
 
@@ -60,6 +60,24 @@ The glass bends what is behind it, with a touch of highlight and dispersion at t
 - Widgets and Stage Manager can each target a chosen display; if that display disconnects, they fall back to the primary display and return automatically when it reconnects.
 - Turn on the genie effect and a minimized window pours into its icon on the bar, bending as it goes, as on macOS; restored from the bar, it pours back out the same way.
 
+### Menu bar
+
+<p align="center">
+  <img src="docs/images/readme/menubar.jpg" alt="A light menu bar along the top of the screen: Atrium, Settings and Files at the left; kept apps, input method, weather, Bluetooth, battery, network, control centre and clock at the right; the control centre open below it at the right" width="100%">
+</p>
+
+As on macOS, a menu bar runs along the top of the main display; turn it on under Menu bar in Settings. Like the system taskbar it keeps its strip of the screen, so maximized windows end below it; it steps aside while a full-screen app is in front and slides back when the pointer reaches the top edge.
+
+- **Left**: Atrium opens Atrium's settings, Settings opens Windows Settings, Files opens a new File Explorer window.
+- **Right**: input method, weather, Bluetooth, battery, network, control centre and clock, each of which can be turned off. Wi‑Fi and Bluetooth open their own page of the control centre, the control centre opens all of it, the clock opens the calendar and the weather opens Windows Weather; the battery only shows its charge.
+- **Kept apps**: keep the tray apps you use most on the menu bar. Their icons are live, show a red dot when something is waiting, and answer clicks, double clicks and right-clicks exactly as in the tray.
+
+<p align="center">
+  <img src="docs/images/readme/menubar-styles.jpg" alt="The menu bar's three styles, top to bottom: light, dark and transparent" width="100%">
+</p>
+
+Four styles: **light** and **dark** use Windows' own acrylic; **transparent** has no backing, and its text turns dark over light parts of the desktop and white over dark ones, region by region; **follow system** switches with Windows' light and dark mode.
+
 ### Start menu
 
 <p align="center">
@@ -80,8 +98,10 @@ Opened from the Windows logo at the left of the bar, or optionally the Windows k
   <img src="docs/images/readme/launchpad.jpg" alt="Launchpad: every app, page by page, in one large pane of glass" width="100%">
 </p>
 
-A Launchpad entry sits next to the start button. As on macOS, it lists every app, page by page, in one large pane of glass: the apps you installed first, and Windows' own apps in a System apps folder at the end (Settings stays outside).
+A Launchpad entry sits next to the start button. As on macOS, it lists every app, page by page, in one large pane of glass: the apps you installed first, and Windows' own apps in a System apps folder at the end (Settings stays outside). This PC, Recycle Bin, Network and Control Panel are there too.
 
+- Under the search box sits a row of sections: All, Productivity, Development, Internet, Communication, Media & Games and Utilities. Apps are sorted into them automatically; add or rename sections, and drop an app on a section to put it there.
+- Portable apps that never show up in the start menu can be added to Launchpad by hand.
 - Turn the pages with the wheel, a touchpad swipe, a drag or the arrow keys; they glide on a spring.
 - Just start typing to search; the grid narrows with every letter.
 - Hold and drag an app to rearrange; a right-click shows the same menu as on the bar.
@@ -111,14 +131,17 @@ While a music or video app plays, five bars appear to the right of the status ri
 
 Instead of a row of battery, network and volume icons, the right of the bar has a single ring. The outer ring is the battery, with a bolt in its gap while charging; the centre is Wi‑Fi. When you change the volume or brightness, the ring turns into that level and goes back to battery and Wi‑Fi 1.5 seconds later. Scroll over the ring to change the volume. If you prefer the Windows look, switch to network, volume and battery icons side by side.
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/readme/control-center.jpg" alt="The control centre"></td>
-    <td width="50%"><img src="docs/images/readme/notifications.jpg" alt="The notification list"></td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/images/readme/control-center.jpg" alt="The control centre: Wi‑Fi and Bluetooth, battery, casting, Stage Manager, Do Not Disturb, display brightness and sound, each its own piece of glass" width="100%">
+</p>
 
-Click the ring for the control centre: Wi‑Fi, Bluetooth, battery, casting, Stage Manager, display brightness, sound and output device, and a volume for each app. Click the bell for notifications: new ones stack up, and a click lays the stack out as a list. Click the clock for a calendar with the Chinese lunar calendar and holidays.
+Click the ring for the control centre: Wi‑Fi, Bluetooth, battery, casting, Stage Manager, display brightness, sound and output device, and a volume for each app. Do Not Disturb, dark mode, energy saver, mobile hotspot and airplane mode can be added in Settings. Click the clock for a calendar with the Chinese lunar calendar and holidays.
+
+<p align="center">
+  <img src="docs/images/readme/notifications.jpg" alt="The notification list: three cards, and below them a capsule with the count, Collapse and Clear all" width="100%">
+</p>
+
+Click the bell for notifications: new ones stack up, and a click lays the stack out as a list. Hover a card and a close button appears at its top right.
 
 Under Notifications → Notification position in Settings, choose Follow taskbar (default) or any of the primary screen's four corners (top left, top right, bottom left, bottom right); in corner mode, new notifications slide in from the screen edge, existing ones shift smoothly to make room, long lists scroll, and the notification centre opens in that corner.
 
@@ -138,25 +161,25 @@ Three materials: the clear glass **like the taskbar**; **dusk**, the same glass 
 
 ### Stage Manager
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/readme/stage.jpg" alt="Stage Manager: the current app in the middle, the others at the side"></td>
-    <td width="50%"><img src="docs/images/readme/stage-hover.jpg" alt="A window at the side turns to face you and grows under the pointer"></td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/images/readme/stage.jpg" alt="Stage Manager: Calendar in the middle, Mail, Photos and Terminal standing in a column at the left; Photos turns to face the pointer and grows a little" width="100%">
+</p>
 
 The app you are using stays in the middle of the screen; the others move to one side, their windows standing at an angle in a column, one card per window, even for several windows of one app. Hover one and it turns to face you; click to bring it to the front, or Shift-click to group apps together. When there are more windows than the column holds, scroll the strip and the cards glide on a spring. The side can always show (a window over it moves aside when it comes to the front; a maximized window sends it away until the pointer reaches the screen's edge), or slide out only when the pointer reaches the screen's edge. With “minimize windows to Stage Manager” on, minimizing the app in front sends its window's picture flying into the side instead of down to the taskbar. The Windows Snipping Tool is left out of Stage Manager by default, so its overlay and pause/stop controls stay on screen while recording; add other apps in Settings. Turning Stage Manager off or quitting Atrium puts every window back.
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/readme/stage-group.jpg" alt="Notes dragged onto the Mail card, which lights up with a blue outline"></td>
-    <td width="50%"><img src="docs/images/readme/stage-close.jpg" alt="The pointer on the Calendar card, a close button at its top right"></td>
-  </tr>
-  <tr>
-    <td><b>Drop onto a card to group</b>: drag a window over a card in the strip and the card lights up with a blue outline; let go and the card's windows fly back to the stage, grouped with it.</td>
-    <td><b>Close from the corner</b>: hover a card and a close button appears at its top right; click it to close that card's windows (apps still ask to save). It can be turned off in Settings.</td>
-  </tr>
-</table>
+With several displays, each one can have a strip and windows of its own; displays side by side can keep their strips on the outer edges.
+
+<p align="center">
+  <img src="docs/images/readme/stage-group.jpg" alt="Notes dragged onto the Mail card, which lights up with a blue outline" width="100%">
+</p>
+
+**Drop onto a card to group**: drag a window over a card in the strip and the card lights up with a blue outline; let go and the card's windows fly back to the stage, grouped with it.
+
+<p align="center">
+  <img src="docs/images/readme/stage-close.jpg" alt="The pointer on the Calendar card, a close button at its top right" width="100%">
+</p>
+
+**Close from the corner**: hover a card and a close button appears at its top right; click it to close that card's windows (apps still ask to save). It can be turned off in Settings.
 
 <p align="center">
   <img src="docs/images/readme/stage-fade.jpg" alt="The first and last cards in the strip blur and fade away" width="100%">
@@ -164,14 +187,10 @@ The app you are using stays in the middle of the screen; the others move to one 
 
 **Fading ends**: when there are more windows than the strip holds, the first and last cards blur more and more along their own perspective and fade away, so you can tell there is more without a scrollbar; scroll to reach it.
 
-Additional strip controls:
+More strip controls:
 
-| Input | Behaviour |
-| --- | --- |
-| Vertical or horizontal wheel / touchpad scroll | Cycle through the complete strip, wrapping at either end. Precision deltas accumulate; scrolling does not activate a window. |
-| Drop a window onto a card in the strip | The card's windows come onto the stage with it, as one group. |
-| Close button at a card's top right | Closes that card's windows (it can be turned off in Settings). |
-| Taskbar app menu → Open / Add to Current Group | Always available for apps that are not excluded. With Stage Manager on, existing windows join the group and an app without a window joins after opening; with it off, the row simply opens the app. |
+- **Scrolling**: a vertical or horizontal wheel or touchpad scroll cycles through the whole strip, wrapping at either end. Fine touchpad steps add up to one card; scrolling never brings a window to the front.
+- **Add to the current group**: an app's menu on the taskbar has Open / Add to Current Group. With Stage Manager on, its windows join the group, and an app that is not running joins once it opens; with it off, the row just opens the app. Apps left out of Stage Manager do not show the row.
 
 ## Getting started
 
@@ -195,12 +214,10 @@ Atrium's releases are not code-signed, so each new version's files have no reput
 
 ## Status
 
-| | |
-| :--- | :--- |
-| Ready for daily use | Taskbar, start menu, Launchpad, File Stacks, Now playing, control centre, calendar, tray, notifications, desktop widgets, Stage Manager, settings |
-| Experimental | Windows notifications shown as Atrium cards; WeChat and Feishu messages |
-| Not yet verified | Multiple displays, HDR, high refresh rates, sleep and wake, stable releases of Windows 11 |
-| Known limits | Recorders and remote-control apps that use DXGI desktop duplication (UU Remote, ToDesk, Sunlogin) do not see Atrium unless Remote control compatibility is on under System (the glass then shows the wallpaper); on laptops with two GPUs, Atrium needs one restart after its first run |
+- **Ready for daily use**: taskbar, menu bar, start menu, Launchpad, File Stacks, Now playing, control centre, calendar, tray, notifications, desktop widgets, Stage Manager, settings.
+- **Experimental**: Windows notifications shown as Atrium cards; WeChat and Feishu messages; reading WeChat 4.x's local database.
+- **Not yet verified**: multiple displays, HDR, high refresh rates, sleep and wake, stable releases of Windows 11.
+- **Known limits**: recorders and remote-control apps that use DXGI desktop duplication (UU Remote, ToDesk, Sunlogin) do not see Atrium unless Remote control compatibility is on under System (the glass then shows the wallpaper); on laptops with two GPUs, Atrium needs one restart after its first run.
 
 ## Building
 
