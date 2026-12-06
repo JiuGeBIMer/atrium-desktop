@@ -186,4 +186,121 @@ TEST(AppCatalogRulesTest, LaunchWorkingDirectorySpec)
         << "BuildCatalogAdminLaunchSpec returns empty target for packaged AUMID without exe target";
 }
 
+TEST(AppCatalogRulesTest, StartLayoutCacheRoundTripAndValidation)
+{
+    const FILETIME stamp11{0x12345678u, 0x01DB9000u};
+    const FILETIME stamp10{0x89ABCDEFu, 0x01D81234u};
+    const std::wstring win11Payload = L"{\n  \"pinnedList\": [{\"packagedAppId\": \"App!Id\"}]\n}";
+    const std::wstring win10Payload = L"<LayoutModificationTemplate>\n  <DefaultLayoutOverride />\n</LayoutModificationTemplate>";
+
+    const std::wstring cached11 = atrium::SerializeStartLayoutCache(true, stamp11, win11Payload);
+    std::wstring parsed;
+    EXPECT_TRUE(atrium::ParseStartLayoutCache(cached11, true, stamp11, parsed)) << "#339: Win11 start layout cache round-trip must succeed";
+    EXPECT_EQ(parsed, win11Payload);
+
+    const std::wstring cached10 = atrium::SerializeStartLayoutCache(false, stamp10, win10Payload);
+    parsed.clear();
+    EXPECT_TRUE(atrium::ParseStartLayoutCache(cached10, false, stamp10, parsed)) << "#339: Win10 start layout cache round-trip must succeed";
+    EXPECT_EQ(parsed, win10Payload);
+
+    // Optional CRLF on header line is tolerated while preserving payload.
+    const std::wstring crlfCached =
+        L"atrium-start-layout-v1|1|" + std::to_wstring(stamp11.dwHighDateTime) + L"|" + std::to_wstring(stamp11.dwLowDateTime) + L"\r\n" + win11Payload;
+    parsed.clear();
+    EXPECT_TRUE(atrium::ParseStartLayoutCache(crlfCached, true, stamp11, parsed));
+    EXPECT_EQ(parsed, win11Payload);
+
+    // Header version / prefix mismatch.
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v2|1|1|1\n" + win11Payload, true, FILETIME{1, 1}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"bad-prefix|1|1|1\n" + win11Payload, true, FILETIME{1, 1}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v1|1|1|1", true, FILETIME{1, 1}, parsed));
+
+    // Win11 vs Win10 flag mismatch.
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(cached11, false, stamp11, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(cached10, true, stamp10, parsed));
+
+    // Timestamp mismatch (dwHighDateTime / dwLowDateTime).
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(cached11, true, FILETIME{stamp11.dwLowDateTime, stamp11.dwHighDateTime + 1}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(cached11, true, FILETIME{stamp11.dwLowDateTime + 1, stamp11.dwHighDateTime}, parsed));
+
+    // Missing sentinel or empty payload.
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(true, stamp11, L""), true, stamp11, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(true, stamp11, L"{\"other\": []}"), true, stamp11, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(false, stamp10, L"<OtherRoot />"), false, stamp10, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(true, stamp11, win10Payload), true, stamp11, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(false, stamp10, win11Payload), false, stamp10, parsed));
+
+    // Corrupted / non-numeric / partial-junk header fields.
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v1|2|1|1\n" + win11Payload, true, FILETIME{1, 1}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v1|01|1|1\n" + win11Payload, true, FILETIME{1, 1}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v1|1|abc|1\n" + win11Payload, true, FILETIME{1, 1}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v1|1|1x|1\n" + win11Payload, true, FILETIME{1, 1}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v1|1|1|1x\n" + win11Payload, true, FILETIME{1, 1}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v1|1|1|-1\n" + win11Payload, true, FILETIME{1, 1}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v1|1||1\n" + win11Payload, true, FILETIME{1, 1}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v1|1|1|1|extra\n" + win11Payload, true, FILETIME{1, 1}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v1|1|4294967296|1\n" + win11Payload, true, FILETIME{1, 0}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v1|1|1|1\r\r\n" + win11Payload, true, FILETIME{1, 1}, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(L"atrium-start-layout-v1|1\r|1|1\n" + win11Payload, true, FILETIME{1, 1}, parsed));
+
+    // Complete document validation for cached Win11 JSON and Win10 XML layouts.
+    parsed.clear();
+    EXPECT_TRUE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(true, stamp11, L"{\"pinnedList\":[]}"), true, stamp11, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(true, stamp11, L"{\"pinnedList\""), true, stamp11, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(true, stamp11, L"{\"pinnedList\":["), true, stamp11, parsed));
+    EXPECT_FALSE(
+        atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(true, stamp11, L"{\"pinnedList\":[{\"desktopAppId\":\"a\"}"), true, stamp11, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(true, stamp11, L"{\"pinnedList\":123}"), true, stamp11, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(true, stamp11, L"{\"pinnedList\":[garbage]}"), true, stamp11, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(true, stamp11, L"{\"pinnedList\":[1,]}"), true, stamp11, parsed));
+    EXPECT_FALSE(
+        atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(true, stamp11, L"{\"pinnedList\":[\"bad\\xescape\"]}"), true, stamp11, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(true, stamp11, L"{\"pinnedList\":[]}{}"), true, stamp11, parsed));
+
+    const std::wstring emptyWin10Xml =
+        L"<LayoutModificationTemplate xmlns=\"http://schemas.microsoft.com/Start/2014/LayoutModification\"></LayoutModificationTemplate>";
+    parsed.clear();
+    EXPECT_TRUE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(false, stamp10, emptyWin10Xml), false, stamp10, parsed));
+    parsed.clear();
+    EXPECT_TRUE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(false, stamp10, L"<LayoutModificationTemplate/>"), false, stamp10, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(false, stamp10, L"<LayoutModificationTemplate><DefaultLayoutOverride>"), false,
+                                               stamp10, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(
+        atrium::SerializeStartLayoutCache(false, stamp10, L"<LayoutModificationTemplate><Group></LayoutModificationTemplate>"), false, stamp10, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(
+        atrium::SerializeStartLayoutCache(false, stamp10, L"<LayoutModificationTemplate><Group></Other></LayoutModificationTemplate>"), false, stamp10,
+        parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(
+        atrium::SerializeStartLayoutCache(false, stamp10, L"<LayoutModificationTemplate attr=\"unclosed></LayoutModificationTemplate>"), false, stamp10,
+        parsed));
+    EXPECT_FALSE(
+        atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(false, stamp10, L"<LayoutModificationTemplate/><Extra/>"), false, stamp10, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(false, stamp10, L"<LayoutModificationTemplate"), false, stamp10, parsed));
+
+    const std::wstring validWin10WithGroups =
+        L"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- ok -->\n"
+        L"<LayoutModificationTemplate xmlns:defaultlayout=\"http://schemas.microsoft.com/Start/2014/FullDefaultLayout\" "
+        L"xmlns:start=\"http://schemas.microsoft.com/Start/2014/StartLayout\">\n"
+        L"  <DefaultLayoutOverride><StartLayoutCollection><defaultlayout:StartLayout GroupCellWidth=\"6\">\n"
+        L"    <start:Group Name=\"Apps\"><start:DesktopApplicationTile Size=\"2x2\" Column=\"0\" Row=\"0\" DesktopApplicationLinkPath=\"%APPDATA%\\x.lnk\"/></start:Group>\n"
+        L"  </defaultlayout:StartLayout></StartLayoutCollection></DefaultLayoutOverride>\n"
+        L"</LayoutModificationTemplate>";
+    parsed.clear();
+    EXPECT_TRUE(atrium::ParseStartLayoutCache(atrium::SerializeStartLayoutCache(false, stamp10, validWin10WithGroups), false, stamp10, parsed));
+
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(
+        atrium::SerializeStartLayoutCache(false, stamp10,
+                                          L"<LayoutModificationTemplate xmlns:start=\"http://schemas.microsoft.com/Start/2014/StartLayout\">"
+                                          L"<start:DesktopApplicationTile DesktopApplicationLinkPath=\"a.lnk\" DesktopApplicationLinkPath=\"b.lnk\"/>"
+                                          L"</LayoutModificationTemplate>"),
+        false, stamp10, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(
+        atrium::SerializeStartLayoutCache(false, stamp10,
+                                          L"<LayoutModificationTemplate xmlns:start=\"http://schemas.microsoft.com/Start/2014/StartLayout\">"
+                                          L"<start:Group Name=\"A & B\"/></LayoutModificationTemplate>"),
+        false, stamp10, parsed));
+    EXPECT_FALSE(atrium::ParseStartLayoutCache(
+        atrium::SerializeStartLayoutCache(false, stamp10, L"<LayoutModificationTemplate>A & B</LayoutModificationTemplate>"), false, stamp10, parsed));
+}
+
 } // namespace

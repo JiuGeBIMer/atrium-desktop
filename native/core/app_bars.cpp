@@ -643,6 +643,10 @@ void InitializeMenuBar(HINSTANCE instance)
         ShellLaunchAsync(std::move(req));
     };
     bar.onIme = ToggleIme;
+    bar.keepShown = [] {
+        return g_app.control->Visible() || g_app.calendar->Visible() ||
+               (g_app.trayPanel && (g_app.trayPanel->Visible() || g_app.trayPanel->MenuSessionActive())) || g_app.menu->Visible();
+    };
     bar.SetStatus(g_app.lastStatus);
 }
 

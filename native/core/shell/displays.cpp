@@ -9,6 +9,30 @@
 
 namespace atrium {
 
+namespace {
+
+bool IsShellChromeWindow(HWND w)
+{
+    wchar_t cls[64] = {};
+    GetClassNameW(w, cls, 64);
+    return !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd");
+}
+
+} // namespace
+
+bool IsCloakedWindow(HWND window)
+{
+    BOOL cloaked = FALSE;
+    return SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != FALSE;
+}
+
+bool CoversMonitor(HWND window, const RECT& r)
+{
+    MONITORINFO mi{sizeof(mi)};
+    return GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi) && r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top &&
+           r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom;
+}
+
 std::vector<DisplayInfo> ConnectedDisplays()
 {
     std::vector<DisplayInfo> displays;
@@ -121,14 +145,19 @@ bool FullScreenInFront(HMONITOR monitor)
         return true;
     HWND fg = GetForegroundWindow();
     HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+    if (root) {
+        const LONG_PTR ex = GetWindowLongPtrW(root, GWL_EXSTYLE);
+        if (!IsWindowVisible(root) || IsIconic(root) || (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || IsClickThroughLayered(ex) || IsCloakedWindow(root))
+            root = nullptr;
+    }
     const bool hadForeground = root != nullptr;
     // No foreground for a moment (it is changing hands): the top app window on this screen.
     for (HWND w = root ? nullptr : GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
         const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
         DWORD owner = 0;
         GetWindowThreadProcessId(w, &owner);
-        if (IsWindowVisible(w) && !IsIconic(w) && owner != GetCurrentProcessId() && !(ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) && !GetWindow(w, GW_OWNER) &&
-            MonitorFromWindow(w, MONITOR_DEFAULTTONULL) == monitor) {
+        if (IsWindowVisible(w) && !IsIconic(w) && owner != GetCurrentProcessId() && !(ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) &&
+            !IsClickThroughLayered(ex) && !IsCloakedWindow(w) && !GetWindow(w, GW_OWNER) && MonitorFromWindow(w, MONITOR_DEFAULTTONULL) == monitor) {
             root = w;
             break;
         }
@@ -137,9 +166,7 @@ bool FullScreenInFront(HMONITOR monitor)
     if (!root || IsIconic(root) || !GetWindowThreadProcessId(root, &pid) || pid == GetCurrentProcessId() ||
         MonitorFromWindow(root, MONITOR_DEFAULTTONULL) != monitor)
         return false;
-    wchar_t cls[64] = {};
-    GetClassNameW(root, cls, 64);
-    if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd"))
+    if (IsShellChromeWindow(root))
         return false;
     // GameInFront already queried SHQueryUserNotificationState when fg was non-iconic on this monitor.
     if (!hadForeground) {
@@ -155,6 +182,66 @@ bool FullScreenInFront(HMONITOR monitor)
     DwmGetWindowAttribute(root, DWMWA_EXTENDED_FRAME_BOUNDS, &ext, sizeof(ext));
     const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(root, GWL_STYLE));
     return IsFullscreenWindowBounds(r, ext, mi.rcMonitor, mi.rcWork, style, IsZoomed(root) != FALSE);
+}
+
+bool BlocksEdgeReveal(HMONITOR monitor)
+{
+    if (!monitor)
+        return false;
+    if (GameInFront(monitor))
+        return true;
+    if (!GetForegroundWindow()) {
+        QUERY_USER_NOTIFICATION_STATE state{};
+        if (SHQueryUserNotificationState(&state) == S_OK && state == QUNS_RUNNING_D3D_FULL_SCREEN)
+            return true;
+    }
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(monitor, &mi))
+        return false;
+    const DWORD selfPid = GetCurrentProcessId();
+    for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        if (!(ex & WS_EX_TOPMOST))
+            break;
+        if (!IsWindowVisible(w) || IsIconic(w))
+            continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == selfPid || IsClickThroughLayered(ex) || IsCloakedWindow(w) || IsShellChromeWindow(w))
+            continue;
+        RECT r{};
+        if (GetWindowRect(w, &r) && r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right &&
+            r.bottom >= mi.rcMonitor.bottom)
+            return true;
+    }
+    return false;
+}
+
+bool ShouldIgnoreTopmostOverlayWindow(std::wstring_view cls, LONG_PTR style, LONG_PTR exStyle, bool isForeground, bool ownerIsForeground, bool coversMonitor)
+{
+    static const wchar_t* const kClasses[] = {L"#32768",
+                                              L"tooltips_class32",
+                                              L"Shell_SecondaryTrayWnd",
+                                              L"NotifyIconOverflowWindow",
+                                              L"TopLevelWindowForOverflowXamlIsland",
+                                              L"Xaml_WindowedPopupClass",
+                                              L"XamlExplorerHostIslandWindow",
+                                              L"Windows.UI.Core.CoreWindow",
+                                              L"SysShadow",
+                                              L"IME",
+                                              L"MSCTFIME UI",
+                                              L"ForegroundStaging",
+                                              L"MultitaskingViewFrame",
+                                              L"Shell_InputSwitchTopLevelWindow",
+                                              L"Progman",
+                                              L"WorkerW"};
+    for (const wchar_t* c : kClasses)
+        if (cls == c)
+            return true;
+    if (IsClickThroughLayered(exStyle))
+        return true; // click-through overlays
+    const bool menuPopup = !coversMonitor && (style & WS_POPUP) && (style & WS_CAPTION) != WS_CAPTION && !(exStyle & WS_EX_APPWINDOW);
+    return menuPopup && ((exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || isForeground || ownerIsForeground);
 }
 
 bool FillsScreen(HWND window)

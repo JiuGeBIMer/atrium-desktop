@@ -575,11 +575,7 @@ void StartMenu::EndDrag(bool commit)
     } else {
         surface_.Invalidate();
     }
-    if (pendingSync_.on) {
-        auto sync = pendingSync_;
-        pendingSync_.on = false;
-        SyncFromWindows(sync.pins, sync.folders, false);
-    }
+    ApplyPendingSyncIfReady();
 }
 
 // ---- Resizing ----

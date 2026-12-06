@@ -512,7 +512,7 @@ void Settings::Clamp()
     c(dispersion, 0, 0.5, d.dispersion);
     c(highlight, 0, 1, d.highlight);
     c(shadow, 0, 1, d.shadow);
-    c(width, 200, 4000, d.width);
+    c(width, 200, 8000, d.width);
     c(height, 32, 160, d.height);
     c(margin, 0, 400, d.margin);
     c(iconSize, 16, 64, d.iconSize);

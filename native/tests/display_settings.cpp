@@ -575,6 +575,11 @@ TEST(DisplaySettingsTest, FullscreenCoverage)
                 AtDisplayEdge(BarEdge::Left, {3, 540}, screen, 4) && AtDisplayEdge(BarEdge::Left, {15, 540}, screen, 16) &&
                 AtDisplayEdge(BarEdge::Right, {1916, 540}, screen, 4) && AtDisplayEdge(BarEdge::Right, {1904, 540}, screen, 16))
         << "explicit edge margins work across all four screen edges";
+
+    EXPECT_GE(FollowEdgeMargin(false, true, 1.0f), 6);
+    EXPECT_GE(FollowEdgeMargin(false, true, 2.0f), 12);
+    EXPECT_GE(FollowEdgeMargin(true, true, 1.0f), 12);
+    EXPECT_GE(FollowEdgeMargin(true, true, 2.0f), 24);
 }
 
 TEST(DisplaySettingsTest, TaskbarReshowGuard)
@@ -904,6 +909,66 @@ TEST(DisplaySettingsTest, NotificationWithdrawAndMerge)
     Notice wechat{0, L"wechat", L"", L"", L"Bob", L"", L"", 0, {}, 0, 1, true};
     Notice wechatWithdraw{0, L"wechat", L"", L"", L"Bob", L"", L"", 0, {}, 0, 1, false};
     EXPECT_TRUE(notification::WithdrawNotice(wechat, wechatWithdraw)) << "title-based withdraw still removes matching card";
+}
+
+TEST(DisplaySettingsTest, EdgeSummonAndRevealThickness)
+{
+    const RECT mon{0, 0, 1920, 1080};
+    const RECT negMon{-1920, 0, 0, 1080};
+    // Summon strip across all four edges for thickness = 2 and thickness = 6 (remote auto-hide reveal).
+    for (const RECT& m : {mon, negMon}) {
+        const LONG midX = (m.left + m.right) / 2;
+        const LONG midY = (m.top + m.bottom) / 2;
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Bottom, POINT{midX, m.bottom - 2}, m, 2));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Bottom, POINT{midX, m.bottom - 3}, m, 2));
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Bottom, POINT{midX, m.bottom - 6}, m, 6));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Bottom, POINT{midX, m.bottom - 7}, m, 6));
+
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Top, POINT{midX, m.top + 1}, m, 2));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Top, POINT{midX, m.top + 2}, m, 2));
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Top, POINT{midX, m.top + 5}, m, 6));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Top, POINT{midX, m.top + 6}, m, 6));
+
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Left, POINT{m.left + 1, midY}, m, 2));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Left, POINT{m.left + 2, midY}, m, 2));
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Left, POINT{m.left + 5, midY}, m, 6));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Left, POINT{m.left + 6, midY}, m, 6));
+
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Right, POINT{m.right - 2, midY}, m, 2));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Right, POINT{m.right - 3, midY}, m, 2));
+        EXPECT_TRUE(InEdgeSummonZone(BarEdge::Right, POINT{m.right - 6, midY}, m, 6));
+        EXPECT_FALSE(InEdgeSummonZone(BarEdge::Right, POINT{m.right - 7, midY}, m, 6));
+    }
+
+    const RECT win{660, 990, 1260, 1070};
+    const D2D1_RECT_F bar{20.f, 10.f, 580.f, 70.f};
+    EXPECT_FALSE(InEdgeRevealZone(BarEdge::Bottom, POINT{100, 1074}, win, mon, bar, 2)) << "2px edge reveal zone rejects 6px-deep edge point outside bar span";
+    EXPECT_TRUE(InEdgeRevealZone(BarEdge::Bottom, POINT{100, 1074}, win, mon, bar, 6))
+        << "6px edge reveal zone accepts 6px-deep edge point across full monitor edge";
+    EXPECT_FALSE(InEdgeRevealZone(BarEdge::Bottom, POINT{100, 1073}, win, mon, bar, 6)) << "6px edge reveal zone rejects 7px-deep point outside bar span";
+    EXPECT_TRUE(InEdgeRevealZone(BarEdge::Bottom, POINT{960, 1030}, win, mon, bar, 2));
+    EXPECT_TRUE(InEdgeRevealZone(BarEdge::Bottom, POINT{960, 1030}, win, mon, bar, 6));
+}
+
+TEST(DisplaySettingsTest, IgnoreTopmostOverlayWindowPolicy)
+{
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"#32768", 0, 0, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"tooltips_class32", 0, 0, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"Shell_SecondaryTrayWnd", 0, 0, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"Progman", 0, 0, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"WorkerW", 0, 0, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"CustomOverlay", 0, WS_EX_TRANSPARENT | WS_EX_LAYERED, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"QtPopup", WS_POPUP | WS_BORDER, WS_EX_TOOLWINDOW, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"ImePopup", WS_POPUP, WS_EX_NOACTIVATE, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"Chrome_WidgetWin_1", WS_POPUP, 0, true, false, false));
+    EXPECT_TRUE(ShouldIgnoreTopmostOverlayWindow(L"TrayMenu", WS_POPUP, 0, false, true));
+
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"Chrome_WidgetWin_1", WS_POPUP, 0, true, false, true));
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"ChatGptOverlay", WS_POPUP, WS_EX_TOOLWINDOW, true, false, true));
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"Chrome_WidgetWin_1", WS_POPUP, 0, false, false));
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"CustomDialog", WS_POPUP | WS_CAPTION, WS_EX_TOOLWINDOW, true, true));
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"CustomApp", WS_POPUP, WS_EX_APPWINDOW | WS_EX_TOOLWINDOW, true, true));
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"SnippingOverlay", WS_OVERLAPPEDWINDOW, WS_EX_TOPMOST, true, true));
 }
 
 } // namespace

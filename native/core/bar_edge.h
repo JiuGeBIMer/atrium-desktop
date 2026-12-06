@@ -148,13 +148,13 @@ inline RECT BarEdgeZone(BarEdge edge, const RECT& window, const RECT& monitor, c
     return f.ToArea(RECT{LONG(bar.left), 0, LONG(bar.right), std::max<LONG>(0, f.FromArea(monitor).bottom)});
 }
 
-inline bool InEdgeSummonZone(BarEdge edge, POINT pointer, const RECT& monitor, LONG thickness = 2)
+inline bool InEdgeSummonZone(BarEdge edge, POINT pointer, const RECT& monitor, int thickness = 2)
 {
     const RECT strip = MonitorEdgeStrip(edge, monitor, thickness);
     return PtInRect(&strip, pointer) != FALSE;
 }
 
-inline bool InEdgeRevealZone(BarEdge edge, POINT pointer, const RECT& window, const RECT& monitor, const D2D1_RECT_F& bar, LONG thickness = 2)
+inline bool InEdgeRevealZone(BarEdge edge, POINT pointer, const RECT& window, const RECT& monitor, const D2D1_RECT_F& bar, int thickness = 2)
 {
     if (InEdgeSummonZone(edge, pointer, monitor, thickness))
         return true;

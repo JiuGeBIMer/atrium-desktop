@@ -31,6 +31,7 @@
 #include <dwrite_3.h>
 #include <ole2.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -43,6 +44,15 @@
 #include <vector>
 
 namespace atrium {
+
+inline int ChooseAutoBarRoomWidth(int currentRoomW, int barW, int maxW, int step)
+{
+    const int cap = std::max(barW, maxW);
+    const int s = std::max(step, 1);
+    if (currentRoomW < barW || currentRoomW > cap || currentRoomW - barW > 2 * s)
+        return std::min(cap, barW + s);
+    return currentRoomW;
+}
 
 inline constexpr wchar_t kClockKey[] = L"#clock", kStartKey[] = L"#start", kNotifyKey[] = L"#notify", kTrayKey[] = L"#tray", kImeKey[] = L"#ime",
                          kStatusKey[] = L"#status", kMoreKey[] = L"#more", kDesktopKey[] = L"#desktop", kLaunchpadKey[] = L"#launchpad",
@@ -312,8 +322,9 @@ private:
         bool ignoredCover = false;
         HWND cover = nullptr;
     };
-    TopWindowScan ScanAboveVisual(const RECT& area, HWND tray) const;
+    TopWindowScan ScanAboveVisual(const RECT& area, HWND tray, bool allowFullscreenRaise = false) const;
     void PlaceWindows(const RECT& win, bool shown);
+    void ReapplyOwnCaptureExclusion();
 
     bool debugCapturable_ = false;
     uint64_t dropId_ = 0;
@@ -358,6 +369,8 @@ private:
     int dragX_ = 0, grabDx_ = 0;
     // App strip metrics of the last layout (client px).
     int appsLeft_ = 0, pitch_ = 1, plate_ = 0, shown_ = 0;
+    int roomW_ = 0;
+    bool lastAutoWidth_ = true;
     std::vector<std::wstring> hidden_; // apps behind the overflow entry
     int unread_ = 0;
     bool dnd_ = false;
@@ -384,7 +397,7 @@ private:
     // Auto-hide: `covered_` by a maximized or full-screen app, `revealed_` by
     // the pointer; `tucked_` slides the bar off the screen, after which its
     // windows are hidden (`slidOut_`).
-    bool covered_ = false, revealed_ = false, tucked_ = false, slidOut_ = false;
+    bool covered_ = false, revealed_ = false, revealedOverGame_ = false, tucked_ = false, slidOut_ = false;
     // The pointer just above the glass: its place along the bar, and what answers it —
     // the glass rising (hoverRise and riseNear) and the icons magnifying (magnifyNear).
     float nearX_ = -1;

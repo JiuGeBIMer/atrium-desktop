@@ -539,6 +539,8 @@ void HandleTaskbarCreated()
         g_app.chrome->OnShellRestart();
     if (g_app.widgets)
         g_app.widgets->OnShellRestart();
+    if (g_app.menuBar)
+        g_app.menuBar->OnTaskbarCreated();
 }
 
 bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& result)

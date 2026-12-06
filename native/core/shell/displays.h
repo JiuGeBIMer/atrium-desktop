@@ -4,9 +4,12 @@
 #include <windows.h>
 #include "bar_edge.h"
 
+#include <algorithm>
+#include <cmath>
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace atrium {
@@ -32,7 +35,14 @@ bool IsTile(const RECT& frame, const RECT& work, int slack);
 bool TilesFill(const std::vector<RECT>& tiles, const RECT& work, int slack);
 bool AtDisplayEdge(BarEdge edge, POINT pointer, const RECT& bounds); // 2 px strip on `edge`, strictly inside this display
 bool AtDisplayEdge(BarEdge edge, POINT pointer, const RECT& bounds, LONG margin);
-constexpr LONG FollowEdgeMargin(bool armed) { return armed ? 16 : 4; }
+inline LONG FollowEdgeMargin(bool armed, bool remote = false, float scale = 1.f)
+{
+    const LONG base = armed ? 16 : 4;
+    if (!remote)
+        return base;
+    const LONG scaled = armed ? LONG(std::lround(12.f * scale)) : std::max<LONG>(LONG(std::lround(6.f * scale)), 6);
+    return std::max(base, scaled);
+}
 // Pure predicate: whether a window covers `monitorRect` as a fullscreen app rather than a normal captioned maximized window.
 inline bool IsFullscreenWindowBounds(const RECT& windowRect, const RECT& extendedFrame, const RECT& monitorRect, const RECT& workRect, DWORD style, bool zoomed)
 {
@@ -51,6 +61,19 @@ inline bool IsFullscreenWindowBounds(const RECT& windowRect, const RECT& extende
 // area, or a game holds the screen exclusively: as with Windows' taskbar, the pointer at the
 // screen's edges brings nothing up over it (a full-screen game losing the top drops to the desktop).
 bool FullScreenInFront(HMONITOR monitor);
+// True when an auto-hidden bar or menu bar must stay hidden at the monitor's edge (an exclusive
+// or fullscreen game, or a topmost capture/screenshot overlay covering the monitor).
+bool BlocksEdgeReveal(HMONITOR monitor);
+// True when an extended window style marks a click-through layered overlay.
+constexpr bool IsClickThroughLayered(LONG_PTR ex) { return (ex & WS_EX_TRANSPARENT) != 0 && (ex & WS_EX_LAYERED) != 0; }
+// True when DWM reports the window as cloaked (e.g. on another virtual desktop).
+bool IsCloakedWindow(HWND window);
+// True when `r` covers the entire monitor containing `window`.
+bool CoversMonitor(HWND window, const RECT& r);
+// True when a foreign topmost window is a menu, tooltip, shell surface, or click-through overlay
+// that Atrium's bars stay behind.
+bool ShouldIgnoreTopmostOverlayWindow(std::wstring_view cls, LONG_PTR style, LONG_PTR exStyle, bool isForeground, bool ownerIsForeground,
+                                      bool coversMonitor = false);
 // This window fills its whole screen (a game, a video, F11; maximized fills only the work area).
 bool FillsScreen(HWND window);
 bool FilterTasksOnDisplay(const std::wstring& mode, bool primary);

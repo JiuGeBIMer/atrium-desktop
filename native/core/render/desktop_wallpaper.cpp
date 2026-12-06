@@ -345,6 +345,7 @@ ID3D11Texture2D* WallpaperCapture::Acquire()
         texture_->GetDesc(&have);
     if (!texture_ || have.Width != w || have.Height != h || have.Format != pd.Format) {
         texture_ = nullptr;
+        hasTexture_ = false;
         D3D11_TEXTURE2D_DESC d{w, h, 1, 1, pd.Format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
         if (FAILED(gpu_.device->CreateTexture2D(&d, nullptr, texture_.put())))
             return nullptr;
@@ -357,6 +358,7 @@ ID3D11Texture2D* WallpaperCapture::Acquire()
     if (box.right <= box.left || box.bottom <= box.top)
         return nullptr;
     gpu_.context->CopySubresourceRegion(texture_.get(), 0, 0, 0, 0, picture, 0, &box);
+    hasTexture_ = true;
     return texture_.get();
 }
 

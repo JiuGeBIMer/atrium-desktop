@@ -188,7 +188,7 @@ public:
     }
     ID3D11Texture2D* Acquire() override;
     void Release() override {}
-    ID3D11Texture2D* Again() override { return version_ ? texture_.get() : nullptr; }
+    ID3D11Texture2D* Again() override { return hasTexture_ ? texture_.get() : nullptr; }
     bool CanReplay() const override { return true; }
     bool KeepsOwnWindowsOut() const override { return true; }
     void SetPaused(bool paused) override;
@@ -200,6 +200,7 @@ private:
     bool paused_ = false;
     DesktopBackdrop wallpaper_;
     unsigned version_ = 0;
+    bool hasTexture_ = false;
     winrt::com_ptr<ID3D11Texture2D> texture_; // the monitor's part of the picture
 };
 

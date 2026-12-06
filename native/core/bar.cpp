@@ -73,6 +73,15 @@ void RegisterClasses(HINSTANCE instance)
 
 void RefreshCaptureExclusion() { ApplyCapturePolicies(); }
 
+void Bar::ReapplyOwnCaptureExclusion()
+{
+    const bool visible = std::ranges::all_of(g_capturePolicies, [](const auto& entry) { return entry.second.visible; });
+    SetCaptureExclusion(visual_, visible);
+    SetCaptureExclusion(input_, visible);
+    if (genieOverlay_)
+        SetCaptureExclusion(genieOverlay_, visible);
+}
+
 // OLE drop target on the input window: files dragged over an app bring it to
 // the front after a moment; dropping opens them with that app.
 struct BarDropTarget : winrt::implements<BarDropTarget, IDropTarget> {
@@ -447,8 +456,15 @@ void Bar::WatchDisplays()
         ReadDisplays();
         target = std::ranges::find_if(displays_, [&](const DisplayInfo& d) { return d.monitor == monitor; });
     }
+    float destScale = 1.f;
+    if (target != displays_.end()) {
+        const auto idx = static_cast<size_t>(target - displays_.begin());
+        if (idx < displayDpis_.size() && displayDpis_[idx] > 0)
+            destScale = float(displayDpis_[idx]) / 96.f;
+    }
     // The pointer must stay at the actual edge; screen crossings do not summon the Dock.
-    if (target == displays_.end() || monitor == hmonitor_ || !AtDisplayEdge(edge_, point, target->bounds, FollowEdgeMargin(summonMonitor_ == monitor))) {
+    if (target == displays_.end() || monitor == hmonitor_ ||
+        !AtDisplayEdge(edge_, point, target->bounds, FollowEdgeMargin(summonMonitor_ == monitor, RemoteVisible(), destScale))) {
         summonMonitor_ = nullptr;
         return;
     }
@@ -463,14 +479,14 @@ void Bar::WatchDisplays()
     activeDisplay_ = target->id;
     summonMonitor_ = nullptr;
     KillTimer(input_, kSlideTimer);
-    covered_ = revealed_ = tucked_ = slidOut_ = scene_.tucked = false;
+    covered_ = revealed_ = revealedOverGame_ = tucked_ = slidOut_ = scene_.tucked = false;
     HideTooltip(), scene_.hoverKey.clear(), scene_.pointerX = scene_.pointerY = -1;
     SetRegion(false);
     Relayout();
     UpdateCover();
     // A summoned Dock stays visible long enough for the pointer to reach it.
-    if (!FullScreenInFront(hmonitor_)) {
-        revealed_ = true, leftAt_ = now, summonGraceUntil_ = now + 1200;
+    if (!BlocksEdgeReveal(hmonitor_)) {
+        revealed_ = true, revealedOverGame_ = false, leftAt_ = now, summonGraceUntil_ = now + 1200;
         Raise();
     }
     UpdateAutoHide();
@@ -686,9 +702,10 @@ void Bar::ExpectCover(UINT ms)
 
 void Bar::Reveal()
 {
-    if (!covered_ || revealed_ || !visible_ || FullScreenInFront(hmonitor_))
+    if (!covered_ || revealed_ || !visible_ || BlocksEdgeReveal(hmonitor_))
         return;
     revealed_ = true;
+    revealedOverGame_ = false;
     leftAt_ = 0;
     UpdateAutoHide();
 }
@@ -699,6 +716,7 @@ bool Bar::RevealOverGame()
         return false;
     const ULONGLONG now = GetTickCount64();
     revealed_ = true;
+    revealedOverGame_ = true;
     leftAt_ = now;
     summonGraceUntil_ = now + 2500;
     UpdateAutoHide(); // raised without activation (Raise)
@@ -736,7 +754,7 @@ void Bar::UpdateAutoHide()
         Publish();
     }
     UpdateNearWatch();
-    if (visible_)
+    if (visible_ && !ScanAboveVisual(BarRect(), ShellTaskbar(), revealed_ || (settings_.autoHide == L"never" && !settings_.barFullscreenHide)).ignoredCover)
         Raise();
 }
 

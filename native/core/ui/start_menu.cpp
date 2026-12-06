@@ -181,6 +181,7 @@ void StartMenu::Open(RECT bar, RECT logo, HWND previous)
     pinGroups_ = catalog_.StartPinGroups();
     stale_ = false;
     Rebuild();
+    ApplyPendingSyncIfReady();
     catalog_.Refresh(); // new installs and pins since last time; the menu updates when ready
     if (onStatusRequest)
         onStatusRequest();
@@ -248,10 +249,32 @@ void StartMenu::SetStatus(const SystemStatus& status)
     }
 }
 
+void StartMenu::ApplyPendingSyncIfReady()
+{
+    if (!pendingSync_.on || drag_.on)
+        return;
+    const AppCatalog::StartLayoutRefreshStatus status = catalog_.StartLayoutStatus();
+    if (status.completedSeq < pendingSync_.targetGen)
+        return;
+    const auto sync = pendingSync_;
+    pendingSync_.on = false;
+    if (status.succeededSeq < sync.targetGen) {
+        Log(L"start: Windows start menu sync skipped (layout export failed)");
+        return;
+    }
+    apps_ = catalog_.StartApps();
+    pins_ = catalog_.StartPins();
+    pinGroups_ = catalog_.StartPinGroups();
+    Rebuild();
+    SyncFromWindows(sync.pins, sync.folders, false);
+}
+
 void StartMenu::Refresh(bool listChanged)
 {
-    if (!surface_.Visible())
+    if (!surface_.Visible()) {
+        ApplyPendingSyncIfReady();
         return;
+    }
     // Icons arrive one by one and the apps' windows change all the time: the
     // tiles are rebuilt only when the apps themselves changed.
     if (listChanged) {
@@ -277,11 +300,7 @@ void StartMenu::Refresh(bool listChanged)
             }
         }
     }
-    if (pendingSync_.on && !drag_.on) {
-        auto sync = pendingSync_;
-        pendingSync_.on = false;
-        SyncFromWindows(sync.pins, sync.folders, false);
-    }
+    ApplyPendingSyncIfReady();
     surface_.Invalidate();
 }
 

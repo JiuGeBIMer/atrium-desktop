@@ -548,7 +548,7 @@
                                 <StackPanel x:Name="WidthRows">
                                     <local:ToggleTile x:Name="AutoWidthSwitch" Title="Automatic width" SwitchName="Automatic width" Toggled="OnAutoWidthToggled"
                                                       Flat="True"
-                                                      Note="The glass bar grows with its content, like a capsule around its items; off, it is fixed at Maximum width." />
+                                                      Note="The glass bar grows with its content up to your display width; off, it is fixed at Fixed width." />
                                 </StackPanel>
                             </StackPanel>
                         </StackPanel>

@@ -281,6 +281,7 @@ private:
     bool TimerMessage(WPARAM w);
     bool NamingChar(wchar_t ch); // a key typed into a folder's name
     void Restage(); // the content changed: tiles slide in again
+    void ApplyPendingSyncIfReady();
     void LoadAccount();
     float Hover(Canvas& c, const std::wstring& id, bool on); // eased 0..1, per element
 
@@ -295,6 +296,7 @@ private:
     std::vector<CatalogFolder> pinGroups_;
     struct {
         bool on = false, pins = false, folders = false;
+        uint64_t targetGen = 0;
     } pendingSync_;
     std::vector<Tile> tiles_;
     std::vector<Row> results_, list_;

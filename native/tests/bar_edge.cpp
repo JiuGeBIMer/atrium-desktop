@@ -1,3 +1,4 @@
+#include "bar.h"
 #include "bar_edge.h"
 #include "bar_stacking.h"
 
@@ -314,5 +315,29 @@ TEST(BarEdgeTest, MeetingToolbarOverlap)
         << "#210: known meeting share executables matched";
     EXPECT_FALSE(IsMeetingShareExeStem(L"chrome") || IsMeetingShareExeStem(L"explorer") || IsMeetingShareExeStem(L"weixin"))
         << "#210: unrelated apps are not treated as meeting share toolbars";
+}
+
+TEST(BarEdgeTest, ChooseAutoBarRoomWidthHysteresis)
+{
+    // Initial grow adds one step of headroom, clamped by cap = max(barW, maxW).
+    EXPECT_EQ(ChooseAutoBarRoomWidth(0, 600, 1800, 320), 920);
+    EXPECT_EQ(ChooseAutoBarRoomWidth(0, 1600, 1800, 320), 1800);
+
+    // Steady within [barW, barW + 2 * step] (inclusive at both boundaries).
+    EXPECT_EQ(ChooseAutoBarRoomWidth(920, 920, 1800, 320), 920);
+    EXPECT_EQ(ChooseAutoBarRoomWidth(920, 500, 1800, 320), 920);
+    EXPECT_EQ(ChooseAutoBarRoomWidth(920, 280, 1800, 320), 920);
+
+    // Expands cleanly when barW exceeds currentRoomW, clamped to maxW.
+    EXPECT_EQ(ChooseAutoBarRoomWidth(920, 921, 1800, 320), 1241);
+    EXPECT_EQ(ChooseAutoBarRoomWidth(920, 1600, 1800, 320), 1800);
+
+    // Shrinks cleanly once excess room exceeds 2 * step.
+    EXPECT_EQ(ChooseAutoBarRoomWidth(920, 279, 1800, 320), 599);
+
+    // Tiny screens (barW > maxW -> cap = barW), screen shrink, and non-positive step guard.
+    EXPECT_EQ(ChooseAutoBarRoomWidth(0, 700, 500, 320), 700);
+    EXPECT_EQ(ChooseAutoBarRoomWidth(1500, 800, 1000, 320), 1000);
+    EXPECT_EQ(ChooseAutoBarRoomWidth(0, 400, 1000, 0), 401);
 }
 } // namespace

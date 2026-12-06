@@ -189,8 +189,10 @@ public:
 
     // Shows the content at `rect` (screen px), popping out of `anchor` (a
     // screen point); activatable surfaces take the foreground.
-    void Show(RECT rect, bool activate, POINT anchor, bool pop = true); // pop: false appears in place (a hand-over from another popup)
+    void Show(RECT rect, bool activate, POINT anchor, bool pop = true,
+              bool raiseTopmost = true); // pop: false appears in place (a hand-over from another popup)
     void Move(RECT rect, bool keepZOrder = false);
+    void RaiseTopmost();
     // Only `dip` (content coordinates) and the shadow margin round it are on screen and take
     // clicks, which elsewhere reach the windows below; an empty rectangle: the whole window. A
     // popup whose pieces change size inside a window that does not (the start menu).

@@ -2,6 +2,7 @@
 #include "clock.h"
 #include "localization.h"
 #include "log.h"
+#include "render/capture.h"
 #include "render/ui_font.h"
 #include "shell/task_rules.h"
 #include "ui/surface.h"
@@ -465,16 +466,27 @@ void Bar::WatchPointer()
     POINT p{};
     if (!GetCursorPos(&p))
         return;
+    const int summonPx = RemoteVisible() ? std::max(Px(6, scale_), 6) : std::max(Px(2, scale_), 2);
     if (!revealed_) {
-        if (InEdgeSummonZone(edge_, p, monitor_) && !FullScreenInFront(hmonitor_)) {
+        if (InEdgeSummonZone(edge_, p, monitor_, summonPx) && !BlocksEdgeReveal(hmonitor_)) {
             revealed_ = true;
+            revealedOverGame_ = false;
             leftAt_ = 0;
             UpdateAutoHide();
         }
         return;
     }
+    const bool blocked = BlocksEdgeReveal(hmonitor_);
+    if (revealedOverGame_ && !blocked) {
+        revealedOverGame_ = false;
+    } else if (!revealedOverGame_ && blocked) {
+        revealed_ = false;
+        leftAt_ = 0;
+        UpdateAutoHide();
+        return;
+    }
     const ULONGLONG now = GetTickCount64();
-    if (InEdgeRevealZone(edge_, p, window_, monitor_, scene_.bar) || dragging_ || (keepShown && keepShown()) || now < summonGraceUntil_) {
+    if (InEdgeRevealZone(edge_, p, window_, monitor_, scene_.bar, summonPx) || dragging_ || (keepShown && keepShown()) || now < summonGraceUntil_) {
         leftAt_ = 0;
         return;
     }
@@ -482,6 +494,7 @@ void Bar::WatchPointer()
         leftAt_ = now;
     else if (now - leftAt_ >= kLeaveMs) {
         revealed_ = false;
+        revealedOverGame_ = false;
         leftAt_ = 0;
         UpdateAutoHide();
     }

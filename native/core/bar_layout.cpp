@@ -264,7 +264,8 @@ Bar::LayoutMetrics Bar::ComputeLayoutMetrics(const RelayoutTarget& target)
 
     const EdgeFrame wa{target.edge, target.mi.rcWork};
     const int screenW = int(wa.Along()) - 2 * m.inset;
-    const int maxW = std::max(m.barH * 2, std::min(Px(st.width, s), screenW - StretchForMagnify(m.mag, m.plate, m.gap)));
+    const int displayMaxW = std::max(m.barH * 2, screenW - StretchForMagnify(m.mag, m.plate, m.gap));
+    const int maxW = st.autoWidth ? displayMaxW : std::max(m.barH * 2, std::min(Px(st.width, s), displayMaxW));
     FitAppStrip(m, s, screenW, maxW, rightPlates, statusSlots);
     m.statusW = m.plate + statusSlots * (m.plate + m.gap);
     m.v = (m.barH - m.plate) / 2;
@@ -275,8 +276,19 @@ Bar::LayoutMetrics Bar::ComputeLayoutMetrics(const RelayoutTarget& target)
     // sides half of the magnified stretch; above, the raised glass and magnified or hopping icons.
     m.range = float(m.pitch) * 2.3f;
     const int stretch = StretchForMagnify(m.mag, m.plate, m.gap);
-    // The window keeps the width of the widest bar the settings allow, and the bar sits centred in it.
-    const int roomW = std::max(m.barW, maxW);
+    // Keep room around the bar (stepped hysteresis when autoWidth is on, fixed maxW otherwise), centred in the window.
+    if (target.monitorChanged || target.edge != edge_ || st.autoWidth != lastAutoWidth_)
+        roomW_ = 0;
+    lastAutoWidth_ = st.autoWidth;
+    int roomW = 0;
+    if (!st.autoWidth) {
+        roomW = std::max(m.barW, maxW);
+        roomW_ = roomW;
+    } else {
+        const int step = std::max(m.pitch * 4, Px(320, s));
+        roomW = ChooseAutoBarRoomWidth(roomW_, m.barW, maxW, step);
+        roomW_ = roomW;
+    }
     const int side = m.inset + (stretch + 1) / 2 + (stretch ? Px(2, s) : 0);
     m.insetX = side + (roomW - m.barW) / 2;
     const int lift = std::max(int(std::ceil(float(m.icon) * (m.mag - 1))), int(std::ceil(float(m.icon) * 0.55f)));

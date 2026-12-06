@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -53,7 +54,12 @@ public:
     AppCatalog(const AppCatalog&) = delete;
     AppCatalog& operator=(const AppCatalog&) = delete;
 
-    void Refresh(bool forceLayout = false); // enumerate again (asynchronous)
+    struct StartLayoutRefreshStatus {
+        uint64_t completedSeq = 0;
+        uint64_t succeededSeq = 0;
+    };
+    uint64_t Refresh(bool forceLayout = false); // enumerate again (asynchronous); returns layout refresh generation when forced
+    StartLayoutRefreshStatus StartLayoutStatus() const;
     bool Loaded() const;
     std::vector<CatalogApp> Apps() const; // sorted by name (user locale)
     std::vector<CatalogApp> StartApps() const; // apps plus the worker's Windows settings/tool index
@@ -118,11 +124,12 @@ private:
     FILETIME layoutTime_{};
     bool layoutLoaded_ = false;
     bool loaded_ = false, refresh_ = false, forceLayout_ = false, stop_ = false;
+    uint64_t layoutRefreshRequestedSeq_ = 0, layoutRefreshCompletedSeq_ = 0, layoutRefreshSucceededSeq_ = 0;
     void QueuePrefetch(); // under mutex_
     void PruneIcons(bool sweepStale = false); // under mutex_
-    void RefreshStartLayout(bool force); // worker only
+    bool RefreshStartLayout(bool force); // worker only
     std::vector<CatalogApp> ResolveStartLayoutPins(const std::vector<CatalogApp>& apps, std::vector<CatalogFolder>& pinGroups) const;
-    void RunRefresh(bool forceLayout);
+    void RunRefresh(bool forceLayout, uint64_t layoutSeq);
     void RunIconJob(const IconKey& job);
     AppIconCache cache_;
     std::thread thread_;
@@ -142,5 +149,7 @@ void StampInstalledApps(std::vector<CatalogApp>& apps);
 CatalogApp BuildCachedCustomCatalogApp(const std::wstring& path, const std::wstring& nameOverride = {}, const std::wstring& target = {},
                                        const std::wstring& args = {}, const std::wstring& aumid = {}, const std::wstring& workDir = {});
 CatalogApp BuildCustomCatalogApp(const std::wstring& path, const std::wstring& nameOverride = {});
+std::wstring SerializeStartLayoutCache(bool win11, FILETIME stamp, std::wstring_view payload);
+bool ParseStartLayoutCache(std::wstring_view cached, bool expectedWin11, FILETIME expectedStamp, std::wstring& payloadOut);
 
 } // namespace atrium

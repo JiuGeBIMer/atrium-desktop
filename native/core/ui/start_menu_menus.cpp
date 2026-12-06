@@ -144,8 +144,11 @@ void StartMenu::OpenSyncMenu()
 // it is; hidden apps stay hidden.
 void StartMenu::SyncFromWindows(bool pins, bool folders, bool refresh)
 {
-    if (refresh && catalog_.StartMenuUsesXml())
-        pendingSync_ = {true, pins, folders}, catalog_.Refresh(true);
+    if (refresh && (catalog_.StartMenuUsesXml() || pins)) {
+        const uint64_t targetGen = catalog_.Refresh(true);
+        pendingSync_ = {true, pins, folders, targetGen};
+        return;
+    }
     pins_ = catalog_.StartPins();
     const bool win10Both = pins && folders && catalog_.StartMenuUsesXml();
     const std::vector<CatalogFolder> windowsFolders = win10Both ? catalog_.StartPinGroups() : folders ? catalog_.StartFolders() : std::vector<CatalogFolder>{};

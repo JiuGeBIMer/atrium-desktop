@@ -197,7 +197,7 @@ internal sealed partial class BarSettings
         s.Dispersion = Math.Clamp(Num("dispersion", f.Dispersion), 0, 0.5);
         s.Highlight = Math.Clamp(Num("highlight", f.Highlight), 0, 1);
         s.Shadow = Math.Clamp(Num("shadow", f.Shadow), 0, 1);
-        s.Width = Math.Clamp(Num("width", f.Width), 200, 4000);
+        s.Width = Math.Clamp(Num("width", f.Width), 200, 8000);
         s.Height = Math.Clamp(Num("height", f.Height), 32, 160);
         s.Margin = Math.Clamp(Num("margin", f.Margin), 0, 400);
         s.IconSize = Math.Clamp(Num("iconSize", f.IconSize), 16, 64);

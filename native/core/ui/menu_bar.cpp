@@ -3,9 +3,11 @@
 #include "localization.h"
 #include "log.h"
 #include "posted.h"
+#include "render/capture.h"
 #include "render/ui_font.h"
 #include "render/wifi_glyph.h"
 #include "shell/displays.h"
+#include "shell/games.h"
 #include "shell/radios.h"
 #include "shell/shell_icon.h"
 #include "shell/shell_taskbar.h"
@@ -13,10 +15,12 @@
 #include "ui/popup_theme.h"
 #include "ui/widget_faces.h"
 
+#include <dwmapi.h>
 #include <windowsx.h>
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace atrium {
 
@@ -27,7 +31,9 @@ namespace {
 // kBatteryW wide; the kept apps' icons kAppPx, clear of the screen's edge.
 constexpr float kHeight = 24, kTextPx = 13, kTitlePad = 9, kEdge = 10, kSlotW = 30, kPlateInset = 2.5f, kPlateR = 5;
 constexpr float kGlyphPx = 14, kFanR = 10, kBatteryW = 24, kPercentPx = 12, kAppPx = 14;
-constexpr UINT_PTR kClockTimer = 0x4D31;
+constexpr UINT_PTR kClockTimer = 0x4D31, kPointerTimer = 0x4D32;
+constexpr UINT kPointerMs = 50;
+constexpr ULONGLONG kLeaveMs = 450;
 constexpr DWORD kRadioEveryMs = 20000; // Bluetooth turned on or off elsewhere shows within this
 
 MenuBar* g_menuBar = nullptr; // the WinEvent callback's
@@ -97,6 +103,15 @@ std::wstring Degrees(float t) { return std::to_wstring(int(std::lround(t))) + L"
 
 std::wstring Percent(const SystemStatus& s) { return s.batteryPercent < 0 ? std::wstring() : std::to_wstring(s.batteryPercent) + L"%"; }
 
+bool AllowRaise(std::map<HWND, std::pair<int, ULONGLONG>>& raises, HWND target)
+{
+    const ULONGLONG now = GetTickCount64();
+    for (auto it = raises.begin(); it != raises.end();)
+        it = (now - it->second.second > 10000 || !IsWindow(it->first)) ? raises.erase(it) : std::next(it);
+    auto& count = raises.try_emplace(target, 0, now).first->second;
+    return ++count.first <= 4;
+}
+
 } // namespace
 
 MenuBar::MenuBar(HINSTANCE instance) : surface_(instance, L"Atrium Menu Bar", false, 0)
@@ -115,11 +130,20 @@ MenuBar::~MenuBar()
     if (iconThread_.joinable())
         iconThread_.join();
     weatherSource_.reset();
-    if (hook_)
-        UnhookWinEvent(hook_);
+    UnhookEvents();
     UpdateAppBar(false);
     if (g_menuBar == this)
         g_menuBar = nullptr;
+}
+
+void MenuBar::UnhookEvents()
+{
+    for (HWINEVENTHOOK& h : hooks_) {
+        if (h) {
+            UnhookWinEvent(h);
+            h = nullptr;
+        }
+    }
 }
 
 void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>& items, const std::vector<PinnedApp>& apps)
@@ -151,7 +175,9 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
     on_ = on;
     if (on) {
         // A full-screen app coming to the front: the bar steps aside (UpdateShown).
-        hook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, &MenuBar::ForegroundEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
+        const DWORD evs[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND};
+        for (int i = 0; i < 2; ++i)
+            hooks_[i] = SetWinEventHook(evs[i], evs[i], nullptr, &MenuBar::ForegroundEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
         clock_ = Clock();
         UpdateSources();
         Place();
@@ -162,9 +188,12 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
                                                   L"light");
         return;
     }
-    if (hook_)
-        UnhookWinEvent(hook_), hook_ = nullptr;
+    UnhookEvents();
     KillTimer(surface_.Hwnd(), kClockTimer);
+    KillTimer(surface_.Hwnd(), kPointerTimer);
+    steppedAside_ = revealed_ = false;
+    leftAt_ = 0;
+    raises_.clear();
     UpdateSources();
     UpdateAppBar(false);
     surface_.Hide(false);
@@ -240,6 +269,14 @@ void MenuBar::RefreshDisplays()
         Place();
 }
 
+void MenuBar::OnTaskbarCreated()
+{
+    if (!on_)
+        return;
+    appBarNeedsReRegister_ = true;
+    Place(true);
+}
+
 void MenuBar::SetStatus(const SystemStatus& status)
 {
     if (status == status_)
@@ -298,11 +335,13 @@ RECT MenuBar::EntryRect(const std::wstring& key) const
 
 void CALLBACK MenuBar::ForegroundEvent(HWINEVENTHOOK, DWORD, HWND, LONG idObject, LONG, DWORD, DWORD)
 {
-    if (g_menuBar && idObject == OBJID_WINDOW && g_menuBar->on_)
+    if (g_menuBar && idObject == OBJID_WINDOW && g_menuBar->on_) {
         g_menuBar->UpdateShown();
+        g_menuBar->GuardStacking();
+    }
 }
 
-void MenuBar::Place()
+void MenuBar::Place(bool reRegister)
 {
     HMONITOR monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO mi{sizeof(mi)};
@@ -311,7 +350,7 @@ void MenuBar::Place()
     monitor_ = monitor;
     scale_ = PopupScale(mi.rcMonitor);
     rect_ = RECT{mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.top + LONG(std::lround(kHeight * scale_))};
-    UpdateAppBar(true);
+    UpdateAppBar(true, reRegister);
     Layout();
     shown_ = false; // placed anew: UpdateShown shows it there
     UpdateShown();
@@ -319,8 +358,29 @@ void MenuBar::Place()
 
 void MenuBar::UpdateShown()
 {
-    const bool want = on_ && monitor_ && !(fullScreen_ && FullScreenInFront(monitor_));
-    if (want == shown_ && (!want || surface_.Visible()))
+    if (!on_ || !monitor_) {
+        steppedAside_ = revealed_ = false;
+        leftAt_ = 0;
+        KillTimer(surface_.Hwnd(), kPointerTimer);
+    } else {
+        const bool fs = FullScreenInFront(monitor_);
+        if (fs != steppedAside_) {
+            steppedAside_ = fs;
+            if (steppedAside_) {
+                SetTimer(surface_.Hwnd(), kPointerTimer, kPointerMs, nullptr);
+            } else {
+                KillTimer(surface_.Hwnd(), kPointerTimer);
+                revealed_ = false;
+                leftAt_ = 0;
+            }
+        }
+        if (steppedAside_ && revealed_ && BlocksEdgeReveal(monitor_)) {
+            revealed_ = false;
+            leftAt_ = 0;
+        }
+    }
+    const bool want = on_ && monitor_ && (!steppedAside_ || revealed_);
+    if (want == shown_ && want == surface_.Visible())
         return;
     shown_ = want;
     if (!want) {
@@ -328,16 +388,115 @@ void MenuBar::UpdateShown()
         Log(L"menubar: steps aside (a full-screen app)");
         return;
     }
-    if (surface_.Visible())
-        surface_.Move(rect_);
-    else
-        surface_.Show(rect_, false, POINT{(rect_.left + rect_.right) / 2, rect_.top}, false);
+    const bool wasVisible = surface_.Visible();
+    const CoverScan scan = ScanCoverAbove(!wasVisible);
+    if (wasVisible) {
+        surface_.Move(rect_, true);
+        if (revealed_ && !scan.protectedAbove)
+            surface_.RaiseTopmost();
+    } else {
+        if (scan.lowestProtected)
+            SetWindowPos(surface_.Hwnd(), scan.lowestProtected, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        surface_.Show(rect_, false, POINT{(rect_.left + rect_.right) / 2, rect_.top}, false, !scan.protectedAbove);
+    }
     ApplyBackdrop();
     surface_.Invalidate();
 }
 
+void MenuBar::WatchPointer()
+{
+    if (!on_ || !monitor_ || !steppedAside_) {
+        KillTimer(surface_.Hwnd(), kPointerTimer);
+        return;
+    }
+    POINT p{};
+    if (!GetCursorPos(&p))
+        return;
+    const int summonPx = RemoteVisible() ? std::max(int(std::lround(6.f * scale_)), 6) : std::max(int(std::lround(2.f * scale_)), 2);
+    if (!revealed_) {
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(monitor_, &mi) && p.x >= mi.rcMonitor.left && p.x < mi.rcMonitor.right && p.y >= mi.rcMonitor.top &&
+            p.y < mi.rcMonitor.top + summonPx && !BlocksEdgeReveal(monitor_)) {
+            revealed_ = true;
+            leftAt_ = 0;
+            UpdateShown();
+        }
+        return;
+    }
+    if (BlocksEdgeReveal(monitor_)) {
+        revealed_ = false;
+        leftAt_ = 0;
+        UpdateShown();
+        return;
+    }
+    const ULONGLONG now = GetTickCount64();
+    RECT zone = rect_;
+    zone.bottom += LONG(std::lround(8.f * scale_));
+    if (PtInRect(&zone, p) || (keepShown && keepShown())) {
+        leftAt_ = 0;
+        return;
+    }
+    if (!leftAt_)
+        leftAt_ = now;
+    else if (now - leftAt_ >= kLeaveMs) {
+        revealed_ = false;
+        leftAt_ = 0;
+        UpdateShown();
+    }
+}
+
+MenuBar::CoverScan MenuBar::ScanCoverAbove(bool scanAll) const
+{
+    CoverScan scan;
+    if (!monitor_ || GameInFront(monitor_)) {
+        scan.protectedAbove = monitor_ != nullptr;
+        return scan;
+    }
+    const DWORD selfPid = GetCurrentProcessId();
+    const HWND fg = GetForegroundWindow();
+    const HWND selfHwnd = surface_.Hwnd();
+    for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        if (!scanAll && w == selfHwnd)
+            break;
+        if (w == selfHwnd || !IsWindowVisible(w) || IsIconic(w))
+            continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == selfPid || IsCloakedWindow(w))
+            continue;
+        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        if (IsClickThroughLayered(ex) || (scanAll && !(ex & WS_EX_TOPMOST)))
+            continue;
+        RECT r{}, overlap{};
+        if (!GetWindowRect(w, &r) || !IntersectRect(&overlap, &r, &rect_))
+            continue;
+        const bool coversMon = CoversMonitor(w, r);
+        const LONG_PTR style = GetWindowLongPtrW(w, GWL_STYLE);
+        wchar_t cls[96] = {};
+        GetClassNameW(w, cls, 96);
+        const bool isProtected = ((ex & WS_EX_TOPMOST) && coversMon) || IsGameWindow(w) ||
+                                 ShouldIgnoreTopmostOverlayWindow(cls, style, ex, fg && w == fg, fg && GetWindow(w, GW_OWNER) == fg, coversMon);
+        if (isProtected) {
+            scan.protectedAbove = true;
+            scan.lowestProtected = w;
+        } else if (!scan.cover) {
+            scan.cover = w;
+        }
+    }
+    return scan;
+}
+
+void MenuBar::GuardStacking()
+{
+    if (!on_ || !shown_ || !surface_.Visible() || !monitor_)
+        return;
+    const CoverScan scan = ScanCoverAbove(false);
+    if (!scan.protectedAbove && scan.cover && AllowRaise(raises_, scan.cover))
+        surface_.RaiseTopmost();
+}
+
 // The strip at the top of the screen is the bar's: maximized windows end below it.
-void MenuBar::UpdateAppBar(bool on)
+void MenuBar::UpdateAppBar(bool on, bool reRegister)
 {
     APPBARDATA abd{sizeof(abd)};
     abd.hWnd = surface_.Hwnd();
@@ -346,22 +505,50 @@ void MenuBar::UpdateAppBar(bool on)
         if (appBar_)
             TryAppBarMessage(ABM_REMOVE, abd, out);
         appBar_ = false;
+        appBarNeedsReRegister_ = false;
+        appBarShellTray_ = nullptr;
+        appBarShellPid_ = 0;
         return;
     }
-    if (!appBar_) {
+    HWND currentTray = ShellTaskbar();
+    DWORD currentPid = 0;
+    if (currentTray)
+        GetWindowThreadProcessId(currentTray, &currentPid);
+    const bool sameConfirmedShell =
+        appBar_ && appBarShellTray_ != nullptr && currentTray == appBarShellTray_ && currentPid != 0 && currentPid == appBarShellPid_;
+    if (!sameConfirmedShell || reRegister || appBarNeedsReRegister_) {
         abd.uCallbackMessage = AppBarNotice();
-        if (!TryAppBarMessage(ABM_NEW, abd, out) || !out)
+        if (!TryAppBarMessage(ABM_NEW, abd, out)) {
+            appBarNeedsReRegister_ = true;
             return;
-        appBar_ = true;
+        }
+        if (out != 0) {
+            appBar_ = true;
+            appBarNeedsReRegister_ = false;
+            appBarShellTray_ = currentTray;
+            appBarShellPid_ = currentPid;
+        } else if (sameConfirmedShell) {
+            appBarNeedsReRegister_ = false;
+        } else {
+            appBar_ = false;
+            appBarShellTray_ = nullptr;
+            appBarShellPid_ = 0;
+            appBarNeedsReRegister_ = true;
+            return;
+        }
     }
     const LONG h = rect_.bottom - rect_.top;
     abd.uEdge = ABE_TOP;
     abd.rc = rect_;
-    if (!TryAppBarMessage(ABM_QUERYPOS, abd, out))
+    if (!TryAppBarMessage(ABM_QUERYPOS, abd, out)) {
+        appBarNeedsReRegister_ = true;
         return;
+    }
     abd.rc.bottom = abd.rc.top + h;
-    if (!TryAppBarMessage(ABM_SETPOS, abd, out))
+    if (!TryAppBarMessage(ABM_SETPOS, abd, out)) {
+        appBarNeedsReRegister_ = true;
         return;
+    }
     if (!EqualRect(&abd.rc, &rect_))
         Log(L"menubar: app bar granted (%ld,%ld,%ld,%ld), wanted (%ld,%ld,%ld,%ld)", abd.rc.left, abd.rc.top, abd.rc.right, abd.rc.bottom, rect_.left,
             rect_.top, rect_.right, rect_.bottom);
@@ -579,9 +766,10 @@ void MenuBar::PaintEntry(Canvas& c, const Item& it, D2D1_COLOR_F ink)
 bool MenuBar::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
 {
     if (m == AppBarNotice() && AppBarNotice()) {
-        if (w == ABN_POSCHANGED)
+        if (w == ABN_POSCHANGED) {
             Place();
-        else if (w == ABN_FULLSCREENAPP) {
+            GuardStacking();
+        } else if (w == ABN_FULLSCREENAPP) {
             fullScreen_ = l != 0;
             UpdateShown();
         }
@@ -633,11 +821,24 @@ bool MenuBar::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
 bool MenuBar::TimerMessage(WPARAM w)
 {
     if (w == kClockTimer) {
+        HWND tray = ShellTaskbar();
+        DWORD pid = 0;
+        if (tray)
+            GetWindowThreadProcessId(tray, &pid);
+        const bool shellChanged = appBar_ && tray && (tray != appBarShellTray_ || pid != appBarShellPid_);
+        if (monitor_ && (appBarNeedsReRegister_ || shellChanged))
+            UpdateAppBar(true, true);
         if (std::wstring now = Clock(); now != clock_) {
             clock_ = std::move(now);
             Layout();
             surface_.Invalidate();
         }
+        UpdateShown();
+        GuardStacking();
+        return true;
+    }
+    if (w == kPointerTimer) {
+        WatchPointer();
         return true;
     }
     return false;

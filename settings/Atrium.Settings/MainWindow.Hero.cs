@@ -167,7 +167,8 @@ public sealed partial class MainWindow
             2 * pad + leftW + n * p + Math.Max(0, n - 1) * gap + (rightCount > 0 ? 2 * sepGap + rightW : 0));
         double mag = Math.Clamp(s.Magnify, 1, 2), pitch = p + gap;
         double stretch = mag > 1.001 ? Math.Ceiling((mag - 1) * pitch * 2.3) : 0;
-        double maxW = Math.Max(2 * h, Math.Min(s.Width, (viewW - 16) / scale - stretch));
+        double displayMaxW = Math.Max(2 * h, (viewW - 16) / scale - stretch);
+        double maxW = s.AutoWidth ? displayMaxW : Math.Max(2 * h, Math.Min(s.Width, displayMaxW));
         int n = _previewPins.Length + (s.ShowRunning ? 1 : 0);
         while (n > 0 && Content(n) > maxW) n--;
         double barW = s.AutoWidth ? Math.Min(Content(n), maxW) : maxW;
@@ -322,7 +323,7 @@ public sealed partial class MainWindow
             Line(x, barBottom, x, _heroH); Line(x - 4, barBottom, x + 4, barBottom); Line(x - 4, _heroH - 1, x + 4, _heroH - 1);
             Chip($"{Math.Round(CurrentSettings.Margin)} px", x + 34, (barBottom + _heroH) / 2 - 10);
         }
-        else if (_engaged == Loc.T("Maximum width"))
+        else if (_engaged == Loc.T("Fixed width") && !CurrentSettings.AutoWidth)
         {
             double y = bar.BarY - 12, x0 = (_heroW - bar.MaxW) / 2, x1 = x0 + bar.MaxW;
             Line(x0, y, x1, y, dashed: true); Line(x0, y - 4, x0, y + 4); Line(x1, y - 4, x1, y + 4);

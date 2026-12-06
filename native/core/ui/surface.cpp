@@ -434,7 +434,7 @@ void Surface::ApplyPlacement(bool keepZOrder)
         }
         return;
     }
-    const bool noZOrder = keepZOrder && visible_;
+    const bool noZOrder = keepZOrder;
     const UINT flags = SWP_NOACTIVATE | (noZOrder ? SWP_NOZORDER : 0u);
     SetWindowPos(hwnd_, noZOrder ? nullptr : HWND_TOPMOST, window_.left, window_.top, window_.right - window_.left, window_.bottom - window_.top, flags);
     ApplyRegion();
@@ -474,10 +474,10 @@ void Surface::ApplyRegion()
         DeleteObject(shape);
 }
 
-void Surface::Show(RECT rect, bool activate, POINT anchor, bool pop)
+void Surface::Show(RECT rect, bool activate, POINT anchor, bool pop, bool raiseTopmost)
 {
     KillTimer(hwnd_, kHideTimer);
-    Place(rect);
+    Place(rect, !raiseTopmost);
     anchor_ = anchor;
     const bool wasVisible = visible_;
     bool wasHiding = hiding_;
@@ -488,8 +488,10 @@ void Surface::Show(RECT rect, bool activate, POINT anchor, bool pop)
         firstPaint_ = !wasHiding;
         StartGlassWait();
         ShowWindow(hwnd_, activate && activatable_ ? SW_SHOW : SW_SHOWNOACTIVATE);
+        if (!wasVisible)
+            ApplyCaptureExclusion();
     }
-    if (!desktopLayer_)
+    if (!desktopLayer_ && raiseTopmost)
         SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | (activate && activatable_ ? 0 : SWP_NOACTIVATE));
     if (activate && activatable_ && !SetForegroundWindow(hwnd_))
         SwitchToThisWindow(hwnd_, TRUE);
@@ -532,6 +534,12 @@ void Surface::Move(RECT rect, bool keepZOrder)
         if (resized || desktopLayer_) // desktop translation travels with the pixel buffer
             Invalidate();
     }
+}
+
+void Surface::RaiseTopmost()
+{
+    if (hwnd_ && !desktopLayer_)
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
 void Surface::ReserveResize(D2D1_SIZE_F sizeDip)

@@ -173,14 +173,26 @@ AppCatalog::~AppCatalog()
     }
 }
 
-void AppCatalog::Refresh(bool forceLayout)
+uint64_t AppCatalog::Refresh(bool forceLayout)
 {
+    uint64_t target = 0;
     {
         std::lock_guard g(mutex_);
         refresh_ = true;
-        forceLayout_ |= forceLayout;
+        if (forceLayout) {
+            forceLayout_ = true;
+            ++layoutRefreshRequestedSeq_;
+        }
+        target = layoutRefreshRequestedSeq_;
     }
     cv_.notify_all();
+    return target;
+}
+
+AppCatalog::StartLayoutRefreshStatus AppCatalog::StartLayoutStatus() const
+{
+    std::lock_guard g(mutex_);
+    return {layoutRefreshCompletedSeq_, layoutRefreshSucceededSeq_};
 }
 
 bool AppCatalog::Loaded() const
@@ -320,7 +332,7 @@ void AppCatalog::PruneIcons(bool sweepStale)
     cache_.Prune(loaded_, sweepStale, [&](const std::wstring& id) { return std::ranges::any_of(startPins_, [&](const auto& app) { return app.id == id; }); });
 }
 
-void AppCatalog::RunRefresh(bool forceLayout)
+void AppCatalog::RunRefresh(bool forceLayout, uint64_t layoutSeq)
 {
     const ULONGLONG t0 = GetTickCount64();
     std::vector<CatalogApp> apps = Enumerate();
@@ -329,7 +341,7 @@ void AppCatalog::RunRefresh(bool forceLayout)
     MergeSystemSearchApps(startApps, ReadSystemSearchApps());
     Log(L"catalog: %zu apps in %llu ms", apps.size(), GetTickCount64() - t0);
 
-    RefreshStartLayout(forceLayout);
+    const bool layoutOk = RefreshStartLayout(forceLayout);
     std::vector<CatalogFolder> pinGroups;
     std::vector<CatalogApp> pins = ResolveStartLayoutPins(apps, pinGroups);
     std::vector<CatalogFolder> folders = ReadStartMenuFolders(apps);
@@ -359,6 +371,11 @@ void AppCatalog::RunRefresh(bool forceLayout)
         }
         cache_.liveIds.insert(cache_.startIds.begin(), cache_.startIds.end());
         cache_.failed.clear(); // catalogue changes allow another bounded attempt
+        if (forceLayout && layoutSeq > layoutRefreshCompletedSeq_) {
+            layoutRefreshCompletedSeq_ = layoutSeq;
+            if (layoutOk)
+                layoutRefreshSucceededSeq_ = layoutSeq;
+        }
         loaded_ = true;
         PruneIcons(true);
         QueuePrefetch();
@@ -398,6 +415,7 @@ void AppCatalog::Worker()
     winrt::init_apartment(winrt::apartment_type::single_threaded);
     for (;;) {
         bool refresh = false, forceLayout = false;
+        uint64_t layoutSeq = 0;
         IconKey job;
         {
             std::unique_lock g(mutex_);
@@ -411,12 +429,13 @@ void AppCatalog::Worker()
                 refresh_ = false;
                 forceLayout = forceLayout_;
                 forceLayout_ = false;
+                layoutSeq = forceLayout ? layoutRefreshRequestedSeq_ : 0;
             } else {
                 continue;
             }
         }
         if (refresh)
-            RunRefresh(forceLayout);
+            RunRefresh(forceLayout, layoutSeq);
         else
             RunIconJob(job);
     }
