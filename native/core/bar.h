@@ -304,6 +304,8 @@ private:
     void NotifyGenieDeviceLost();
     void SetRegion(bool extended); // input region: the shape, plus the room above it while magnified
     static void CALLBACK WinEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD thread, DWORD time);
+    void InstallStackingHooks();
+    void UninstallStackingHooks();
     void GuardStacking(const wchar_t* why);
     RECT BarOverlapZone() const;
     bool MonitorCoveredByApp() const;
@@ -394,6 +396,7 @@ private:
     std::map<HWND, GlassPanel> panels_;
     // Stacking guard.
     HWINEVENTHOOK hooks_[3]{};
+    bool inputDetached_ = false;
     // Auto-hide: `covered_` by a maximized or full-screen app, `revealed_` by
     // the pointer; `tucked_` slides the bar off the screen, after which its
     // windows are hidden (`slidOut_`).

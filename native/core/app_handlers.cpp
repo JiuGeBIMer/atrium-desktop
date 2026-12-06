@@ -93,6 +93,8 @@ void OnImeSample(ImeWatcher::Sample& sample)
 
 void HandleBadgesMessage()
 {
+    if (g_app.gamePause.paused)
+        return;
     if (g_app.displaySettings.barBadges && g_app.tasks && g_app.bar) {
         const std::vector<TaskItem> items = BarItems();
         ForBars([&](Bar& bar) { bar.SetItems(items); });
@@ -218,6 +220,8 @@ void HandleNoticeMessage(LPARAM l)
 
 void HandleUpdateReadyMessage()
 {
+    if (g_app.gamePause.paused)
+        return;
     if (g_app.updates && g_app.notes)
         g_app.updates->NotifyPrepared([](std::optional<Notice> card, bool silent) {
             return card ? g_app.notes->Post(std::move(*card), silent) : (g_app.notes->ClearPreparedUpdate(), true);
@@ -227,8 +231,12 @@ void HandleUpdateReadyMessage()
 void HandleStatusMessage(LPARAM l)
 {
     auto status = TakePosted<SystemStatus>(l);
+    if (!status)
+        return;
     status->brightness = g_app.brightness;
     g_app.lastStatus = *status;
+    if (g_app.gamePause.paused)
+        return;
     ForBars([&](Bar& bar) { bar.SetStatus(*status); });
     g_app.control->SetStatus(*status), g_app.start->SetStatus(*status), g_app.widgets->SetStatus(*status);
     if (g_app.menuBar)
@@ -309,8 +317,10 @@ void HandleTrayIconsMessage(HWND h, WPARAM w)
             if (std::ranges::none_of(lastFlashing, [&](const auto& p) { return p == icon; }))
                 MessengerFlashed(icon.exe, icon.pid, icon.hostKey);
         lastFlashing = std::move(flashing);
-        const auto items = BarItems();
-        ForBars([&](Bar& bar) { bar.SetItems(items); });
+        if (!g_app.gamePause.paused) {
+            const auto items = BarItems();
+            ForBars([&](Bar& bar) { bar.SetItems(items); });
+        }
     }
 }
 
@@ -390,10 +400,13 @@ bool HandleHostTimer(HWND h, WPARAM w)
             Log(L"guard: it went away; started again");
             EnsureGuard(g_app.guard);
         }
-        UpdateStatus();
+        if (!g_app.gamePause.paused)
+            UpdateStatus();
+        if (ShouldRetryTrayStopNow(g_app.trayStopHandoff, GetTickCount64()))
+            ApplyShellSettings(g_app.displaySettings);
         if (g_app.chrome)
             g_app.chrome->Enforce();
-        SyncGamePause();
+        SyncGamePause(false, true);
         return true;
     }
     if (w == kMessengerTimer) {
@@ -440,6 +453,7 @@ void HandlePowerBroadcast(WPARAM w, LPARAM l)
     else if (const auto* s = w == PBT_POWERSETTINGCHANGE ? reinterpret_cast<const POWERBROADCAST_SETTING*>(l) : nullptr;
              s && s->PowerSetting == kBrightnessSetting && s->DataLength == sizeof(DWORD)) {
         g_app.brightness = int(std::min<DWORD>(*reinterpret_cast<const DWORD*>(s->Data), 100));
+        g_app.lastStatus.brightness = g_app.brightness;
         g_app.control->BrightnessChanged(g_app.brightness);
         UpdateStatus();
     }
@@ -571,7 +585,10 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
     case WM_NOTICE: HandleNoticeMessage(l); return true;
     case WM_BADGES: HandleBadgesMessage(); return true;
     case WM_CATALOG: HandleCatalogMessage(w == 0); return true;
-    case WM_VOLUME: UpdateStatus(); return true;
+    case WM_VOLUME:
+        if (!g_app.gamePause.paused)
+            UpdateStatus();
+        return true;
     case WM_STATUS: HandleStatusMessage(l); return true;
     case WM_TRAY_ICONS: HandleTrayIconsMessage(h, w); return true;
     case WM_ATRIUM_ADD_WIDGET: result = HandleAddWidgetMessage(w, l); return true;

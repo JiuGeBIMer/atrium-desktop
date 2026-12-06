@@ -121,6 +121,8 @@ void OnTasksChanged()
     const std::vector<TaskItem> all = g_app.tasks->Snapshot(true);
     RecordGames(all);
     SyncGamePause();
+    if (g_app.gamePause.paused)
+        return;
     if (g_app.stage)
         g_app.stage->Update(all);
     if (g_app.trayPanel)
@@ -295,8 +297,17 @@ void AddTrayIcon()
     nid.hIcon = static_cast<HICON>(
         LoadImageW(g_app.instance, MAKEINTRESOURCEW(IDI_ATRIUM), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
     wcscpy_s(nid.szTip, L"Atrium");
-    g_app.trayAdded = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
-    const DWORD err = g_app.trayAdded ? 0 : GetLastError();
+    bool modifiedExisting = false;
+    DWORD addErr = 0;
+    g_app.trayAdded = TryRegisterTrayIcon(
+        [&] {
+            if (Shell_NotifyIconW(NIM_ADD, &nid) != FALSE)
+                return true;
+            addErr = GetLastError();
+            return false;
+        },
+        [&] { return Shell_NotifyIconW(NIM_MODIFY, &nid) != FALSE; }, &modifiedExisting);
+    const DWORD err = g_app.trayAdded ? 0 : addErr;
     DestroyIcon(nid.hIcon);
     static bool failLogged = false;
     static DWORD lastErr = 0;
@@ -320,7 +331,7 @@ void AddTrayIcon()
     nid.uVersion = NOTIFYICON_VERSION_4;
     if (!Shell_NotifyIconW(NIM_SETVERSION, &nid))
         Log(L"tray: could not set notification icon version");
-    Log(L"tray: Atrium notification icon added");
+    Log(modifiedExisting ? L"tray: Atrium notification icon updated (already registered)" : L"tray: Atrium notification icon added");
 }
 
 void RemoveTrayIcon()
@@ -371,6 +382,8 @@ void OpenSystem(const std::wstring& what)
 
 void UpdateStatus()
 {
+    if (g_app.gamePause.paused)
+        return;
     if (g_app.status)
         g_app.status->Refresh();
 }
@@ -432,8 +445,9 @@ AppMenuEnv MenuEnv()
         g_app.stage.get(),
         []() -> Bar& { return ActiveBar(); },
         [](const wchar_t* page) { OpenSettings(page); },
-        [] { return g_app.barOn.value_or(true); },
-        [] { return g_app.widgetsOn; },
+        [] { return g_app.userSettings.bar; },
+        [] { return g_app.userSettings.widgets; },
+        [] { return g_app.userSettings.stageManager; },
         SetBarModule,
         SetWidgetsModule,
         SetStageManager,

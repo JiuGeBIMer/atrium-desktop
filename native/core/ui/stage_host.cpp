@@ -43,6 +43,8 @@ StageHost::~StageHost()
 
 void StageHost::OnMinimized(HWND window)
 {
+    if (!Active())
+        return;
     for (const auto& stage : stages_) {
         if (stage->OwnsMinimize(window)) {
             stage->Minimized(window);
@@ -53,14 +55,16 @@ void StageHost::OnMinimized(HWND window)
 
 void StageHost::OnMoveSize(HWND window, bool start)
 {
+    if (!Active())
+        return;
     for (const auto& stage : stages_)
         stage->MoveSize(window, start);
 }
 
 void StageHost::SyncHooks()
 {
-    const bool wantMin = enabled_ && minimizeToStrip_;
-    const bool wantMove = enabled_ && dragMerge_;
+    const bool wantMin = Active() && minimizeToStrip_;
+    const bool wantMove = Active() && dragMerge_;
     if (wantMin && !minimizeHook_) {
         g_stageHost = this;
         minimizeHook_ = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, nullptr, OnStageWinEvent, 0, 0,
@@ -145,6 +149,7 @@ void StageHost::ConfigureStage(StageManager& stage, const StageDisplayTarget& ta
     }
     stage.SetMonitor(target.monitor);
     ApplyParamsToStage(stage, target.onRight);
+    stage.SetSuspended(suspended_);
     stage.SetEnabled(enabled_);
 }
 
@@ -166,7 +171,7 @@ void StageHost::RetireStages(std::vector<std::unique_ptr<StageManager>>& retired
     SaveToDisk();
 }
 
-void StageHost::ApplySettings(const Settings& s, const std::vector<DisplayInfo>& displays)
+void StageHost::ApplySettings(const Settings& s, const std::vector<DisplayInfo>& displays, bool suspended)
 {
     displayMode_ = s.stageDisplayMode;
     desktopDisplay_ = s.desktopDisplay;
@@ -183,7 +188,21 @@ void StageHost::ApplySettings(const Settings& s, const std::vector<DisplayInfo>&
     const bool enabledChanged = !applied_ || (s.stageManager != enabled_);
     applied_ = true;
     enabled_ = s.stageManager;
+    suspended_ = suspended;
     SyncHooks();
+    if (suspended_) {
+        for (const auto& stage : stages_) {
+            ApplyParamsToStage(*stage, stage->OnRight());
+            stage->SetSuspended(true);
+            stage->SetEnabled(enabled_);
+        }
+        if (!enabled_ && enabledChanged) {
+            savedByDisplay_.clear();
+            legacyState_.reset();
+            SaveToDisk();
+        }
+        return;
+    }
     SyncDisplays(displays, false);
     if (!enabled_ && enabledChanged) {
         savedByDisplay_.clear();
@@ -194,6 +213,8 @@ void StageHost::ApplySettings(const Settings& s, const std::vector<DisplayInfo>&
 
 void StageHost::SyncDisplays(const std::vector<DisplayInfo>& displays, bool refresh)
 {
+    if (suspended_)
+        return;
     const std::vector<StageDisplayTarget> targets = ResolveStageDisplayTargets(displays, displayMode_, desktopDisplay_, onRight_, outerEdge_);
     const HMONITOR legacyMonitor = ResolveDisplay(displays, desktopDisplay_);
     // stages_ stays whole until the swap below: SetMonitor and a new stage's setup pump messages, and a
@@ -210,6 +231,7 @@ void StageHost::SyncDisplays(const std::vector<DisplayInfo>& displays, bool refr
             ApplyParamsToStage(existing, target.onRight);
             existing.SetMonitor(target.monitor, refresh);
             existing.SetEnabled(enabled_);
+            existing.SetSuspended(false);
             order.push_back(&existing);
         } else {
             auto stage = std::make_unique<StageManager>(instance_, tasks_, target.id);
@@ -255,7 +277,7 @@ bool StageHost::OwnsMinimize(HWND window) const
 
 void StageHost::Update(const std::vector<TaskItem>& items)
 {
-    if (!enabled_)
+    if (!Active())
         return;
     for (const auto& stage : stages_)
         stage->Update(items);
@@ -263,7 +285,7 @@ void StageHost::Update(const std::vector<TaskItem>& items)
 
 void StageHost::OpenInCurrentGroup(const std::wstring& app, const std::function<void()>& launch, HMONITOR targetMonitor)
 {
-    if (!enabled_ || app.empty() || Excluded(app))
+    if (!Active() || app.empty() || Excluded(app))
         return;
     StageManager* picked = nullptr;
     if (targetMonitor) {
@@ -286,7 +308,7 @@ void StageHost::OpenInCurrentGroup(const std::wstring& app, const std::function<
 
 int StageHost::StageSideOnMonitor(HMONITOR monitor) const
 {
-    if (!enabled_ || !monitor)
+    if (!Active() || !monitor)
         return 0;
     for (const auto& stage : stages_)
         if (stage->Monitor() == monitor)

@@ -90,7 +90,7 @@ int StageManager::Capacity() const
 std::vector<StageManager::Entry> StageManager::BuildStripEntries() const
 {
     std::vector<Entry> next;
-    if (!enabled_)
+    if (!Active())
         return next;
     for (const Set& set : recent_) {
         std::vector<std::pair<uint64_t, HWND>> mine;
@@ -386,7 +386,7 @@ bool StageManager::WatchActive(ULONGLONG now) const
 
 void StageManager::SyncWatchTimer(ULONGLONG now)
 {
-    if (!enabled_)
+    if (!Active())
         return;
     const UINT want = WatchActive(now) ? kWatchActiveMs : kWatchIdleMs;
     if (want == watchMs_)
@@ -437,7 +437,7 @@ void StageManager::Watch()
     const bool anyButtonDown = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) != 0;
     const bool dragging = (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
     // A click on the desktop clears the stage, while pressing to drag a desktop file must not.
-    if (enabled_) {
+    if (Active()) {
         HWND fg = GetForegroundWindow();
         wchar_t cls[16] = {};
         const bool rawDesktop = fg && GetClassNameW(fg, cls, 16) && (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW"));
@@ -460,7 +460,7 @@ void StageManager::Watch()
         }
         KeepPicture();
     }
-    if (!enabled_ || entries_.empty()) {
+    if (!Active() || entries_.empty()) {
         peek_ = false;
         edgeSince_ = 0;
         StepDrag(POINT{});

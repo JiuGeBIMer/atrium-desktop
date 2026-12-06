@@ -1,5 +1,6 @@
 #include "settings.h"
 #include "shell/desktop_agent_client.h"
+#include "shell/game_pause.h"
 #include "shell/desktop_agent_host.h"
 #include "shell/desktop_agent_ipc.h"
 #include "shell/tray_model.h"
@@ -712,10 +713,17 @@ TEST(DesktopAgentRacesTest, FailedTrayHostStartReturnsNotOkAndRetries)
         EXPECT_TRUE(!ApplyTrayHostSetting(&tray, true) && hostingOnCalls.load() == 2) << "confirmed trayHost=true skips duplicate ApplyTrayHostSetting";
 
         EXPECT_TRUE(ApplyTrayHostSetting(&tray, false)) << "first ApplyTrayHostSetting(false) sends disable";
-        EXPECT_TRUE(hostingOffCalls.load() == 1 && !tray.Hosting() && !tray.HostingSynced(false)) << "failed disable stays unconfirmed";
+        const bool hadActiveBeforeRetry = tray.Hosting() || !tray.HostingSynced(false);
+        TrayStopHandoffState handoff;
+        const auto d1 = EvaluateTrayStopHandoff(handoff, false, false, tray.HostingSynced(false), hadActiveBeforeRetry, 1000);
+        EXPECT_TRUE(hostingOffCalls.load() == 1 && !tray.Hosting() && !tray.HostingSynced(false) && hadActiveBeforeRetry && !d1.allowShowTaskbar &&
+                    !d1.refreshTrayIcon)
+            << "failed disable stays unconfirmed and defers showing Explorer taskbar and icon refresh";
 
         EXPECT_TRUE(ApplyTrayHostSetting(&tray, false)) << "re-applying identical trayHost=false retries after failure";
-        EXPECT_TRUE(hostingOffCalls.load() == 2 && !tray.Hosting() && tray.HostingSynced(false)) << "retry disable confirms";
+        const auto d2 = EvaluateTrayStopHandoff(handoff, false, false, tray.HostingSynced(false), tray.Hosting() || !tray.HostingSynced(false), 4000);
+        EXPECT_TRUE(hostingOffCalls.load() == 2 && !tray.Hosting() && tray.HostingSynced(false) && d2.allowShowTaskbar && d2.refreshTrayIcon)
+            << "retry disable confirms, allows showing Explorer, and triggers tray icon refresh";
 
         EXPECT_TRUE(!ApplyTrayHostSetting(&tray, false) && hostingOffCalls.load() == 2) << "confirmed trayHost=false skips duplicate ApplyTrayHostSetting";
 

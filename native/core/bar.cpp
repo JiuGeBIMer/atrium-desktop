@@ -215,15 +215,35 @@ Bar::Bar(HINSTANCE instance, bool debugCapturable, std::wstring display)
     }
 
     // Stacking guard: raised again when covered, hidden behind full-screen apps.
+    InstallStackingHooks();
+    SetTimer(input_, kGuardTimer, kGuardMs, nullptr);
+
+    render_ = std::thread([this] { RenderThread(); });
+}
+
+void Bar::InstallStackingHooks()
+{
+    if (inputDetached_)
+        return;
     const DWORD evs[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_OBJECT_LOCATIONCHANGE};
     for (int i = 0; i < 3; ++i) {
+        if (hooks_[i])
+            continue;
         hooks_[i] = SetWinEventHook(evs[i], evs[i], nullptr, &Bar::WinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         if (hooks_[i])
             g_guards[hooks_[i]] = this;
     }
-    SetTimer(input_, kGuardTimer, kGuardMs, nullptr);
+}
 
-    render_ = std::thread([this] { RenderThread(); });
+void Bar::UninstallStackingHooks()
+{
+    for (HWINEVENTHOOK& h : hooks_) {
+        if (h) {
+            UnhookWinEvent(h);
+            g_guards.erase(h);
+            h = nullptr;
+        }
+    }
 }
 
 Bar::~Bar()
@@ -247,14 +267,9 @@ Bar::~Bar()
 
 void Bar::DetachInput()
 {
+    inputDetached_ = true;
     StopAppAudio();
-    for (HWINEVENTHOOK& h : hooks_) {
-        if (h) {
-            UnhookWinEvent(h);
-            g_guards.erase(h);
-            h = nullptr;
-        }
-    }
+    UninstallStackingHooks();
     if (input_) {
         for (UINT_PTR id : {kTooltipTimer, kFileHoverTimer, kGuardTimer, kSlideTimer, kPointerTimer, kDisplayTimer, kCoverTimer, kNearTimer})
             KillTimer(input_, id);
@@ -414,7 +429,7 @@ void Bar::Apply(const Settings& s)
 // Watching the pointer for the follow mode only with another display to follow it to.
 void Bar::WatchDisplaysIfNeeded()
 {
-    if (settings_.dockDisplayMode == L"follow" && displayOverride_.empty() && displays_.size() > 1)
+    if (visible_ && settings_.dockDisplayMode == L"follow" && displayOverride_.empty() && displays_.size() > 1)
         SetTimer(input_, kDisplayTimer, kPointerMs, nullptr);
     else
         KillTimer(input_, kDisplayTimer);
@@ -663,6 +678,8 @@ void CALLBACK Bar::WinEvent(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG idO
     if (found == g_guards.end() || idObject != OBJID_WINDOW || idChild != CHILDID_SELF)
         return;
     Bar* bar = found->second;
+    if (!bar->visible_)
+        return;
     if (event == EVENT_OBJECT_LOCATIONCHANGE) {
         if (bar->filterTasks_ && !bar->layoutPending_) {
             const bool known =

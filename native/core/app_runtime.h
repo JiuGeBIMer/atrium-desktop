@@ -143,6 +143,8 @@ struct AppState {
     bool gamePauseUpdating = false;
     bool displayChangedWhilePaused = false;
     std::uint32_t gameWatchPid = 0;
+    GameWatchPollState gameWatchPoll;
+    TrayStopHandoffState trayStopHandoff;
     HANDLE gameProcess = nullptr;
     HANDLE gameWait = nullptr;
     std::optional<bool> barOn; // the bar module, as last applied
@@ -189,7 +191,7 @@ void ShowOverflow(const std::vector<std::wstring>& keys, RECT anchor);
 void Reorder(const std::wstring& key, int to);
 
 void ApplySettings(const Settings& s);
-void SyncGamePause(bool manualResume = false);
+void SyncGamePause(bool manualResume = false, bool fromTimer = false);
 void ResumeFromGamePause();
 void ClearGamePauseWatch();
 // The tray host and the system taskbar's chrome, which wait for Explorer (g_app.shellReady).

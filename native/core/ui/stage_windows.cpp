@@ -412,7 +412,7 @@ bool StageManager::CollectAdoptedForTask(const TaskItem& t, ULONGLONG now, std::
 
 bool StageManager::AdoptMinimized()
 {
-    if (!minimizeToStrip_ || !enabled_) {
+    if (!minimizeToStrip_ || !Active()) {
         for (const auto& [h, frame] : up_)
             if (IsWindow(h) && !parked_.contains(h))
                 SetTransitions(h, true);
@@ -550,13 +550,13 @@ void StageManager::PruneSurfaceCaches()
 
     std::unordered_set<std::wstring> liveIcons;
     const int iconPx = int(std::lround(kIcon * surface_.Scale()));
-    if (enabled_) {
+    if (Active()) {
         for (const auto* list : {&entries_, &leaving_})
             for (const Entry& e : *list)
                 CollectEntryIconKeys(e.keys, iconPx, kStack, liveIcons);
     }
     PruneStringSet(issuedIconKeys_, liveIcons, [this](const std::wstring& key) { surface_.ForgetImage(key); });
-    if (!enabled_ || (entries_.empty() && leaving_.empty()))
+    if (!Active() || (entries_.empty() && leaving_.empty()))
         surface_.ForgetImage(L"stage|shadow");
 }
 
@@ -617,7 +617,7 @@ void StageManager::MoveBeside(HWND window, bool allowCrossMonitor)
     auto parked = parked_.find(window);
     RECT frame{};
     if (down) {
-        if (parked == parked_.end() || !enabled_ || autoHide_ || IsRectEmpty(&rect_))
+        if (parked == parked_.end() || !Active() || autoHide_ || IsRectEmpty(&rect_))
             return;
         frame = parked->second.frame;
         if (IsRectEmpty(&frame)) {
@@ -751,6 +751,8 @@ void StageManager::Unpark(const Set& keys, HWND front, bool activate, const std:
 
 void StageManager::RestoreAll()
 {
+    suspendedState_ = {};
+    suspendedStage_.clear();
     openIntent_.Cancel();
     std::unique_lock lk(actionLock_);
     actions_.clear();
@@ -867,7 +869,7 @@ void StageManager::PictureTaken()
             ApplyShrinkResult(r);
             continue;
         }
-        if (!enabled_ || !IsWindow(r.window))
+        if (!Active() || !IsWindow(r.window))
             continue;
         if (parked_.contains(r.window))
             Log(L"stage: picture of %p %s", r.window,
@@ -893,7 +895,7 @@ void StageManager::PictureTaken()
         p.shrinkingGen = 0;
         p.taken = GetTickCount64();
         p.misses = 0;
-        if (minimizeToStrip_ && enabled_ && up_.contains(r.window))
+        if (minimizeToStrip_ && Active() && up_.contains(r.window))
             SetTransitions(r.window, false);
         ScheduleOldLargeShrinks();
         PutDown(r.window, true);

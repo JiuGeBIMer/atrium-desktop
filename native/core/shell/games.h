@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace atrium {
@@ -37,6 +38,10 @@ bool IsGameWindow(HWND window);
 // its store library folder (...\steamapps\common\<game>\ with the slash), else its program's path. Empty when
 // it is not a game, or the user's list has it already.
 std::wstring GameListEntry(HWND window);
+// Pure store-path helpers: true when `path` belongs to an excluded helper/launcher under a store
+// folder, or belongs to a recognized game under a store library folder.
+bool IsExcludedStoreAppPath(std::wstring_view path);
+bool IsStoreGamePath(std::wstring_view path);
 // The window in front on `monitor` is a game filling it (or the screen is held exclusively).
 bool GameInFront(HMONITOR monitor);
 // Returns the PID of the foreground exclusive/game window or any open game window among `windows`.

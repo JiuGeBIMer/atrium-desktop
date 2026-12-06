@@ -86,6 +86,16 @@ void StageManager::SetExcluded(std::vector<std::wstring> apps)
     const bool changed = apps != excluded_;
     if (changed)
         excluded_ = std::move(apps);
+    if (suspended_) {
+        bool touched = std::erase_if(suspendedState_.parked, [&](const StageSavedWindow& w) { return StageAppExcluded(excluded_, w.key); }) > 0;
+        for (Set& set : suspendedState_.sets)
+            touched |= std::erase_if(set, [&](const std::wstring& k) { return StageAppExcluded(excluded_, k); }) > 0;
+        touched |= std::erase_if(suspendedState_.sets, [](const Set& set) { return set.empty(); }) > 0;
+        touched |= std::erase_if(suspendedStage_, [&](const StageSavedWindow& w) { return StageAppExcluded(excluded_, w.key); }) > 0;
+        if (touched)
+            NotifyStateChanged();
+        return;
+    }
     // Anything an excluded app already put away comes back and leaves the stage model. The sweep
     // also runs when the list did not change, since saved state may hold entries from before.
     bool touched = false;
@@ -113,12 +123,197 @@ void StageManager::SetExcluded(std::vector<std::wstring> apps)
     Rebuild();
 }
 
+void StageManager::SetSuspended(bool suspended)
+{
+    if (suspended == suspended_)
+        return;
+    suspended_ = suspended;
+    if (suspended_)
+        SuspendStage();
+    else
+        ResumeStage();
+}
+
+void StageManager::SuspendStage()
+{
+    if (enabled_) {
+        suspendedState_ = {};
+        auto windowPid = [](HWND h) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(h, &pid);
+            return static_cast<uint32_t>(pid);
+        };
+        for (HWND h : ParkedInOrder())
+            suspendedState_.parked.push_back({reinterpret_cast<uintptr_t>(h), parked_.at(h).key, windowPid(h)});
+        suspendedState_.sets = recent_;
+        suspendedStage_.clear();
+        for (const std::wstring& k : stage_) {
+            for (const TaskItem& t : items_) {
+                if (t.key == k && !t.windows.empty()) {
+                    HWND front = t.windows.front();
+                    suspendedStage_.push_back({reinterpret_cast<uintptr_t>(front), k, windowPid(front)});
+                    break;
+                }
+            }
+        }
+    }
+    for (UINT_PTR id : {kWatchTimer, kDownTimer, kRaiseTimer, kHideTimer})
+        KillTimer(surface_.Hwnd(), id);
+    KillTimer(flight_.Hwnd(), kFlightTimer);
+    watchMs_ = 0;
+    raise_ = nullptr;
+    raiseActivate_ = false;
+    shown_ = peek_ = inside_ = tracking_ = false;
+    edgeSince_ = leftAt_ = coveredAt_ = 0;
+    desktopStow_ = {};
+    hover_ = pressed_ = closeHot_ = closePressed_ = -1;
+    shrinkAfterFlight_ = false;
+    CancelDrag();
+    openIntent_.Cancel();
+    {
+        std::unique_lock lk(actionLock_);
+        actions_.clear();
+    }
+    ReleaseUp();
+    for (Flight& f : flights_) {
+        if (!f.toStrip && !f.restored && IsWindow(f.window)) {
+            SetTransitions(f.window, true);
+            ShowQuietly(f.window);
+        }
+    }
+    for (const auto& [h, p] : parked_)
+        if (IsWindow(h))
+            SetTransitions(h, true);
+    for (HWND h : ParkedInOrder())
+        if (IsWindow(h) && IsIconic(h))
+            ShowQuietly(h);
+    flights_.clear();
+    parked_.clear();
+    recent_.clear();
+    stage_.clear();
+    pending_.clear();
+    items_.clear();
+    excludedWindows_.clear();
+    entries_.clear();
+    leaving_.clear();
+    restoring_.clear();
+    for (const auto& [app, ph] : placeholders_)
+        ForgetImages(L"stage|p|" + app, false);
+    placeholders_.clear();
+    surface_.Hide(false);
+    flight_.Hide(false);
+    PruneSurfaceCaches();
+}
+
+void StageManager::CollectLiveResumeWindows(const StageDisplaySavedState& state, const std::vector<StageSavedWindow>& stStage,
+                                            std::unordered_map<uintptr_t, StageLiveWindow>& liveValidByHwnd, std::unordered_set<uintptr_t>& otherDesktopHwnds)
+{
+    for (const TaskItem& t : tasks_.Snapshot(true)) {
+        if (StageAppExcluded(excluded_, t.key) || std::ranges::any_of(t.windows, IsGameWindow))
+            continue;
+        for (HWND h : t.windows) {
+            if (!IsWindow(h) || !IsWindowVisible(h) || !IsWindowEnabled(h) || !OnMonitor(h, monitor_) || Transient(h) || IsHigherIntegrity(h, t.key) ||
+                IsAuxiliaryUpdaterWindow(h))
+                continue;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(h, &pid);
+            liveValidByHwnd[reinterpret_cast<uintptr_t>(h)] = {WindowKey(t.key, h), static_cast<uint32_t>(pid)};
+        }
+    }
+    if (!desktops_)
+        return;
+    auto checkSaved = [&](const std::vector<StageSavedWindow>& list) {
+        for (const StageSavedWindow& w : list) {
+            if (liveValidByHwnd.contains(w.hwnd))
+                continue;
+            HWND h = reinterpret_cast<HWND>(w.hwnd);
+            BOOL here = TRUE;
+            if (!IsWindow(h) || !IsWindowVisible(h) || !IsWindowEnabled(h) || !OnMonitor(h, monitor_) || Transient(h) || IsAuxiliaryUpdaterWindow(h) ||
+                FAILED(desktops_->IsWindowOnCurrentVirtualDesktop(h, &here)) || here)
+                continue;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(h, &pid);
+            if (!pid || w.pid != pid || StageAppExcluded(excluded_, w.key) || IsGameWindow(h))
+                continue;
+            liveValidByHwnd[w.hwnd] = {w.key, static_cast<uint32_t>(pid)};
+            otherDesktopHwnds.insert(w.hwnd);
+        }
+    };
+    checkSaved(state.parked);
+    checkSaved(stStage);
+}
+
+void StageManager::ResumeStage()
+{
+    StageDisplaySavedState state = std::move(suspendedState_);
+    std::vector<StageSavedWindow> stStage = std::move(suspendedStage_);
+    suspendedState_ = {};
+    suspendedStage_.clear();
+    if (!enabled_ || !monitor_)
+        return;
+
+    std::unordered_map<uintptr_t, StageLiveWindow> liveValidByHwnd;
+    std::unordered_set<uintptr_t> otherDesktopHwnds;
+    CollectLiveResumeWindows(state, stStage, liveValidByHwnd, otherDesktopHwnds);
+
+    auto evictStalePictures = [&](const std::vector<StageSavedWindow>& list) {
+        for (const StageSavedWindow& w : list) {
+            if (!MatchesLiveSavedWindow(liveValidByHwnd, w))
+                ForgetWindowPicture(reinterpret_cast<HWND>(w.hwnd));
+        }
+    };
+    evictStalePictures(state.parked);
+    evictStalePictures(stStage);
+
+    HWND fg = GetForegroundWindow();
+    HWND fgRoot = fg ? GetAncestor(fg, GA_ROOTOWNER) : nullptr;
+    const auto fgKeyHwnd = reinterpret_cast<uintptr_t>(fgRoot);
+    const uintptr_t fgHwnd = (fgRoot && liveValidByHwnd.contains(fgKeyHwnd) && !otherDesktopHwnds.contains(fgKeyHwnd)) ? fgKeyHwnd : 0;
+    StageResumePlan plan = PlanStageResume(state, stStage, liveValidByHwnd, fgHwnd, otherDesktopHwnds);
+    const ULONGLONG now = GetTickCount64();
+    bool needDownTimer = false;
+    for (const StageSavedWindow& w : plan.toPark) {
+        HWND h = reinterpret_cast<HWND>(w.hwnd);
+        WINDOWPLACEMENT wp{sizeof(wp)};
+        RECT frame{};
+        if (GetWindowPlacement(h, &wp))
+            frame = wp.rcNormalPosition;
+        if (!IsIconic(h) && !HasPicture(h) && !otherDesktopHwnds.contains(w.hwnd)) {
+            parked_[h] = Parked{w.key, ++seq_, now, false, frame};
+            RequestPicture(h, true);
+            needDownTimer = true;
+        } else {
+            parked_[h] = Parked{w.key, ++seq_, now, true, frame};
+            if (minimizeToStrip_)
+                SetTransitions(h, false);
+            if (!IsIconic(h))
+                ShowWindowAsync(h, SW_SHOWMINNOACTIVE);
+        }
+    }
+    if (needDownTimer)
+        SetTimer(surface_.Hwnd(), kDownTimer, kDownMs, nullptr);
+    recent_ = std::move(plan.recent);
+    stage_ = std::move(plan.stage);
+    Update(tasks_.Snapshot(true));
+    Rebuild();
+    SyncWatchTimer(now);
+    NotifyStateChanged();
+}
+
 void StageManager::SetEnabled(bool on)
 {
     if (on == enabled_ && applied_)
         return;
     applied_ = true;
     enabled_ = on;
+    if (suspended_) {
+        if (!on) {
+            suspendedState_ = {};
+            suspendedStage_.clear();
+            RestoreAll();
+        }
+        return;
+    }
     openIntent_.Cancel();
     pressed_ = -1;
     if (!on && (dragWindow_ || dragHover_ >= 0))
@@ -174,7 +369,7 @@ void StageManager::SetAutoHide(bool autoHide)
     autoHide_ = autoHide;
     peek_ = false;
     Log(L"stage: %s", autoHide ? L"auto-hidden" : L"always shown");
-    if (enabled_)
+    if (Active())
         Watch();
 }
 
@@ -204,11 +399,20 @@ void StageManager::SetMonitor(HMONITOR monitor, bool refresh)
         return;
     monitor_ = monitor;
     coveredAt_ = 0;
-    if (changed && enabled_ && monitor_)
+    if (changed && Active() && monitor_)
         Update(tasks_.Snapshot(true));
     Rebuild();
-    if (changed && enabled_ && monitor_)
+    if (changed && Active() && monitor_)
         Watch();
+}
+
+void StageManager::ForgetWindowPicture(HWND window)
+{
+    if (auto it = pictures_.find(window); it != pictures_.end()) {
+        if (it->second.gen)
+            ForgetImages(L"stage|w|" + std::to_wstring(reinterpret_cast<uintptr_t>(window)) + L"|" + std::to_wstring(it->second.gen), true);
+        pictures_.erase(it);
+    }
 }
 
 void StageManager::ReleaseWindow(HWND window)
@@ -227,11 +431,7 @@ void StageManager::ReleaseWindow(HWND window)
     restoring_.erase(window);
     if (std::erase_if(flights_, [window](const Flight& f) { return f.window == window; }) > 0)
         changed = true;
-    if (auto it = pictures_.find(window); it != pictures_.end()) {
-        if (it->second.gen)
-            ForgetImages(L"stage|w|" + std::to_wstring(reinterpret_cast<uintptr_t>(window)) + L"|" + std::to_wstring(it->second.gen), true);
-        pictures_.erase(it);
-    }
+    ForgetWindowPicture(window);
     if (dragWindow_ == window)
         CancelDrag();
     const std::wstring suffix = WindowKey(L"", window);
@@ -328,7 +528,7 @@ void StageManager::BuildTaskItems(const std::vector<TaskItem>& items, HWND root)
 
 void StageManager::Update(const std::vector<TaskItem>& items)
 {
-    if (!enabled_)
+    if (!Active())
         return;
     HWND fg = GetForegroundWindow();
     HWND root = fg ? GetAncestor(fg, GA_ROOTOWNER) : nullptr;
@@ -382,7 +582,7 @@ void StageManager::Pick(const Set& keys, bool add, HWND front)
 
 void StageManager::OpenInCurrentGroup(const std::wstring& app, const std::function<void()>& launch)
 {
-    if (!enabled_ || app.empty() || StageAppExcluded(excluded_, app))
+    if (!Active() || app.empty() || StageAppExcluded(excluded_, app))
         return; // excluded apps are left where they are (their own open command still works)
     Update(tasks_.Snapshot(true)); // the menu's snapshot may already be out of date
     Set keys;
@@ -411,7 +611,7 @@ void StageManager::OpenInCurrentGroup(const std::wstring& app, const std::functi
 // (a pick there brings it back, where it was).
 void StageManager::Minimized(HWND window)
 {
-    if (minimizeToStrip_ && enabled_ && (up_.contains(window) || InStage(window)) && AdoptMinimized())
+    if (minimizeToStrip_ && Active() && (up_.contains(window) || InStage(window)) && AdoptMinimized())
         Rebuild();
 }
 
@@ -437,6 +637,8 @@ void StageManager::NotifyStateChanged()
 
 StageDisplaySavedState StageManager::ExportState() const
 {
+    if (suspended_)
+        return suspendedState_;
     StageDisplaySavedState state;
     for (HWND h : ParkedInOrder())
         state.parked.push_back({reinterpret_cast<uintptr_t>(h), parked_.at(h).key});
@@ -618,7 +820,7 @@ void StageManager::BeginDrag(HWND window)
 {
     CURSORINFO ci{sizeof(ci)};
     const PCWSTR resize[] = {IDC_SIZEWE, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZENESW};
-    if (!enabled_ || !dragMerge_ || !IsWindow(window) || !IsWindowVisible(window) || IsIconic(window) || Transient(window) ||
+    if (!Active() || !dragMerge_ || !IsWindow(window) || !IsWindowVisible(window) || IsIconic(window) || Transient(window) ||
         (GetCursorInfo(&ci) && ci.hCursor && std::ranges::any_of(resize, [&](PCWSTR id) { return ci.hCursor == LoadCursorW(nullptr, id); })))
         return;
     auto it = std::ranges::find_if(items_, [window](const TaskItem& t) { return std::ranges::find(t.windows, window) != t.windows.end(); });
@@ -635,7 +837,7 @@ void StageManager::StepDrag(POINT screen)
 {
     if (!dragWindow_)
         return;
-    if (!enabled_ || !dragMerge_ || !IsWindow(dragWindow_) || !IsWindowVisible(dragWindow_) || IsIconic(dragWindow_) || StageAppExcluded(excluded_, dragKey_)) {
+    if (!Active() || !dragMerge_ || !IsWindow(dragWindow_) || !IsWindowVisible(dragWindow_) || IsIconic(dragWindow_) || StageAppExcluded(excluded_, dragKey_)) {
         CancelDrag();
         return;
     }
@@ -657,7 +859,7 @@ void StageManager::FinishDrag(HWND window)
     CancelDrag();
     RECT nowRect{};
     POINT pt{};
-    if (!enabled_ || !dragMerge_ || !IsWindow(window) || !IsWindowVisible(window) || IsIconic(window) || !GetWindowRect(window, &nowRect) ||
+    if (!Active() || !dragMerge_ || !IsWindow(window) || !IsWindowVisible(window) || IsIconic(window) || !GetWindowRect(window, &nowRect) ||
         EqualRect(&nowRect, &startRect) || (GetAsyncKeyState(VK_ESCAPE) & 0x8000) || !shown_ || !surface_.Visible() || !GetCursorPos(&pt))
         return;
     const int hit = EntryAt(surface_.ScreenToContent(pt));

@@ -622,6 +622,10 @@ std::wstring Bar::TooltipText(const std::wstring& key) const
 
 void Bar::ShowTooltip()
 {
+    if (!visible_ || slidOut_) {
+        HideTooltip();
+        return;
+    }
     const std::wstring& key = scene_.hoverKey;
     const bool audio = settings_.taskbarAppVolume && key == audioFeedbackKey_ && !audioFeedbackText_.empty();
     if (!audio && ShowPreviewFor(key))
@@ -717,6 +721,10 @@ void Bar::HideTooltip()
 
 void Bar::UpdateTooltips()
 {
+    if (!visible_ || slidOut_) {
+        HideTooltip();
+        return;
+    }
     if (tooltip_->Visible() || previewShown_)
         ShowTooltip(); // e.g. the window count changed while hovering
 }
@@ -725,11 +733,36 @@ void Bar::SetVisible(bool visible)
 {
     const bool changed = visible_ != visible;
     visible_ = visible;
-    if (!visible_)
+    if (!visible_) {
+        UninstallStackingHooks();
+        tracking_ = false;
+        scene_.hoverKey.clear();
+        scene_.pointerX = -1;
+        fileHoverKey_.clear();
+        if (previewShown_) {
+            previewShown_ = false;
+            if (onPreviewClose)
+                onPreviewClose();
+        }
+        HideTooltip();
+        if (tooltip_)
+            tooltip_->Hide(false);
         UpdateCover();
+        if (input_) {
+            KillTimer(input_, kGuardTimer);
+            KillTimer(input_, kCoverTimer);
+            KillTimer(input_, kFileHoverTimer);
+        }
+        coverPending_ = false;
+    } else {
+        InstallStackingHooks();
+        if (input_)
+            SetTimer(input_, kGuardTimer, kGuardMs, nullptr);
+    }
     Relayout();
     if (visible_)
         UpdateCover();
+    WatchDisplaysIfNeeded();
     UpdateNearWatch();
     if (changed && onTuckChanged)
         onTuckChanged();

@@ -114,13 +114,15 @@ void ApplyDesktopAndSystemSettings(const Settings& s)
     g_app.widgets->SetMonitor(desktop);
     g_app.widgets->SetOnRight(s.widgetsOnRight);
     SetUserGames(s.stageExcluded);
-    g_app.stage->ApplySettings(s, displays);
+    Settings stageSettings = s;
+    stageSettings.stageManager = g_app.userSettings.stageManager;
+    g_app.stage->ApplySettings(stageSettings, displays, g_app.gamePause.paused);
     g_app.widgets->SetStageSide(g_app.stage->StageSideOnMonitor(desktop));
     const GenieTiming gt = GenieTimingForSpeed(s.genieSpeed);
     g_app.genie->SetTiming(gt.flightMs, gt.dissolveMs);
     g_app.genie->SetEnabled(s.genieMinimize && s.bar);
     g_app.preview->SetPeek(s.windowPeek);
-    g_app.control->SetStage(s.stageManager, s.stageOnRight);
+    g_app.control->SetStage(g_app.userSettings.stageManager, s.stageOnRight);
     g_app.control->SetModules(s.controlModules);
     g_app.widgets->SetMaterial(s.widgetMaterial == L"dusk"  ? WidgetMaterial::Dusk :
                                s.widgetMaterial == L"color" ? WidgetMaterial::Color :
@@ -271,20 +273,35 @@ void WatchGameProcess(std::uint32_t pid)
         ClearGamePauseWatch();
         return;
     }
-    if (g_app.gameWatchPid == pid && g_app.gameProcess)
-        return;
-    ClearGamePauseWatch();
-    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
-    if (!h) {
-        Log(L"game-pause: cannot open pid %lu for wait (err=%lu); polling on timer", static_cast<unsigned long>(pid), GetLastError());
-        return;
-    }
-    g_app.gameWatchPid = pid;
-    g_app.gameProcess = h;
-    if (!RegisterWaitForSingleObject(&g_app.gameWait, h, GameProcessExited, g_app.host, INFINITE, WT_EXECUTEONLYONCE)) {
-        Log(L"game-pause: RegisterWaitForSingleObject failed for pid %lu (err=%lu)", static_cast<unsigned long>(pid), GetLastError());
+    const ULONGLONG now = GetTickCount64();
+    if (g_app.gameWatchPid != pid || !g_app.gameProcess) {
+        if (!ShouldAttemptGameProcessOpen(g_app.gameWatchPoll, g_app.gameWatchPid, g_app.gameProcess != nullptr, pid))
+            return;
         ClearGamePauseWatch();
+        HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+        if (!h) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_ACCESS_DENIED) {
+                g_app.gameWatchPoll.deniedPid = pid;
+                g_app.gameWatchPoll.lastPollAt = now;
+            }
+            Log(L"game-pause: cannot open pid %lu for wait (err=%lu); polling on timer", static_cast<unsigned long>(pid), err);
+            return;
+        }
+        g_app.gameWatchPid = pid;
+        g_app.gameProcess = h;
     }
+    if (!ShouldAttemptGameWaitRegister(g_app.gameWatchPoll, g_app.gameWatchPid, g_app.gameProcess != nullptr, g_app.gameWait != nullptr, pid, now))
+        return;
+    if (!RegisterWaitForSingleObject(&g_app.gameWait, g_app.gameProcess, GameProcessExited, g_app.host, INFINITE, WT_EXECUTEONLYONCE)) {
+        g_app.gameWatchPoll.waitFailedPid = pid;
+        g_app.gameWatchPoll.lastWaitRetryAt = now;
+        Log(L"game-pause: RegisterWaitForSingleObject failed for pid %lu (err=%lu); retaining handle for polling", static_cast<unsigned long>(pid),
+            GetLastError());
+        return;
+    }
+    g_app.gameWatchPoll.waitFailedPid = 0;
+    g_app.gameWatchPoll.lastWaitRetryAt = 0;
 }
 
 std::vector<HWND> CollectTrackedWindows()
@@ -297,11 +314,22 @@ std::vector<HWND> CollectTrackedWindows()
     return windows;
 }
 
-GamePauseStep StepAndWatchGamePause(bool manualResume)
+GamePauseStep StepAndWatchGamePause(bool manualResume, bool fromTimer)
 {
     const bool enabled = g_app.userSettings.pauseDuringGames;
-    const std::uint32_t detectedPid = enabled ? FindRunningGamePid(CollectTrackedWindows()) : 0;
-    const bool watchedAlive = g_app.gamePause.gamePid != 0 && IsProcessAlive(g_app.gamePause.gamePid, g_app.gameProcess);
+    const ULONGLONG now = GetTickCount64();
+    bool watchedAlive = false;
+    if (g_app.gamePause.gamePid != 0) {
+        if (ShouldPollGamePidLiveness(g_app.gameWatchPoll, g_app.gamePause.gamePid, g_app.gameProcess != nullptr, fromTimer, manualResume, now)) {
+            if (g_app.gameWatchPoll.deniedPid == g_app.gamePause.gamePid)
+                g_app.gameWatchPoll.lastPollAt = now;
+            watchedAlive = IsProcessAlive(g_app.gamePause.gamePid, g_app.gameProcess);
+        } else {
+            watchedAlive = true;
+        }
+    }
+    const bool skipScan = g_app.gamePause.paused && !manualResume && watchedAlive;
+    const std::uint32_t detectedPid = (enabled && !skipScan) ? FindRunningGamePid(CollectTrackedWindows()) : 0;
     const GamePauseStep step = StepGamePause(g_app.gamePause, enabled, detectedPid, watchedAlive, manualResume);
     if (step.watchProcess)
         WatchGameProcess(step.watchPid);
@@ -312,10 +340,39 @@ GamePauseStep StepAndWatchGamePause(bool manualResume)
 
 void PrepareForGamePauseTransition()
 {
+    CloseBarPopups();
     if (g_app.notes)
         g_app.notes->DismissPopup();
     if (g_app.winKey)
         g_app.winKey->SetStartMenuOpen(false);
+}
+
+struct ScopedFlag {
+    bool& flag;
+    bool active = false;
+    explicit ScopedFlag(bool& f) : flag(f), active(!f)
+    {
+        if (active)
+            flag = true;
+    }
+    ~ScopedFlag()
+    {
+        if (active)
+            flag = false;
+    }
+    ScopedFlag(const ScopedFlag&) = delete;
+    ScopedFlag& operator=(const ScopedFlag&) = delete;
+};
+
+void FinishGamePauseResume()
+{
+    UpdateStatus();
+    if (g_app.tasks && g_app.bar) {
+        const std::vector<TaskItem> items = BarItems();
+        ForBars([&](Bar& bar) { bar.SetItems(items); });
+    }
+    if (g_app.host)
+        PostMessageW(g_app.host, WM_UPDATE_READY, 0, 0);
 }
 
 void ApplyEffectiveSettings(const Settings& s, bool refreshDisplays)
@@ -384,9 +441,10 @@ void ClearGamePauseWatch()
         g_app.gameProcess = nullptr;
     }
     g_app.gameWatchPid = 0;
+    g_app.gameWatchPoll = {};
 }
 
-void SyncGamePause(bool manualResume)
+void SyncGamePause(bool manualResume, bool fromTimer)
 {
     if (!g_app.displaysReady || g_app.gamePauseUpdating)
         return;
@@ -394,11 +452,11 @@ void SyncGamePause(bool manualResume)
         g_app.gamePause.gamePid == 0)
         return;
 
-    const GamePauseStep step = StepAndWatchGamePause(manualResume);
+    const GamePauseStep step = StepAndWatchGamePause(manualResume, fromTimer);
     if (step.action == GamePauseAction::None)
         return;
 
-    g_app.gamePauseUpdating = true;
+    ScopedFlag updating(g_app.gamePauseUpdating);
     if (step.action == GamePauseAction::EnterPause) {
         Log(L"game-pause: pausing Atrium for game pid %lu", static_cast<unsigned long>(g_app.gamePause.gamePid));
         PrepareForGamePauseTransition();
@@ -408,31 +466,50 @@ void SyncGamePause(bool manualResume)
         g_app.displayChangedWhilePaused = false;
         Log(L"game-pause: resuming Atrium%s", manualResume ? L" (manual)" : L" (game exited)");
         ApplyEffectiveSettings(EffectiveSettingsForRuntime(g_app.userSettings, g_app.gamePause), refresh);
+        FinishGamePauseResume();
     }
-    g_app.gamePauseUpdating = false;
 }
 
 void ResumeFromGamePause() { SyncGamePause(true); }
 
 void ApplyShellSettings(const Settings& s)
 {
-    ApplyTrayHostSetting(g_app.tray.get(), s.trayHost && g_app.shellReady);
+    const bool wantTrayHost = s.trayHost && g_app.shellReady;
+    const bool wantHideTaskbar = s.bar && s.hideTaskbar && g_app.shellReady;
+    const ShellTrayHostOrder trayOrder = PlanShellTrayHostOrder(wantTrayHost);
+    const bool hadActiveOrUnconfirmedHost = g_app.tray && (g_app.tray->Hosting() || !g_app.tray->HostingSynced(false));
+    TrayStopHandoffDecision handoff{};
+    if (trayOrder.stopBeforeChrome) {
+        ApplyTrayHostSetting(g_app.tray.get(), false);
+        const bool traySyncedOff = !g_app.tray || g_app.tray->HostingSynced(false);
+        handoff = EvaluateTrayStopHandoff(g_app.trayStopHandoff, wantTrayHost, wantHideTaskbar, traySyncedOff, hadActiveOrUnconfirmedHost, GetTickCount64());
+        if (handoff.justTimedOut)
+            Log(L"tray host: timed out waiting for desktop agent stop; continuing low-frequency retries");
+    } else {
+        EvaluateTrayStopHandoff(g_app.trayStopHandoff, wantTrayHost, wantHideTaskbar, true, false, GetTickCount64());
+    }
     if (g_app.chrome) {
         g_app.chrome->SetTaskbarClear(s.hideTaskbarKeepWindow);
-        g_app.chrome->SetTaskbarHidden(s.bar && s.hideTaskbar && g_app.shellReady);
+        if (wantHideTaskbar || handoff.allowShowTaskbar)
+            g_app.chrome->SetTaskbarHidden(wantHideTaskbar);
         const bool hideBanners = s.bar && s.hideBanners && g_app.listener && g_app.listener->AccessAllowed();
         g_app.chrome->SetBannersHidden(hideBanners);
         if ((s.bar && (s.hideTaskbar || hideBanners)) || s.trayHost)
             EnsureGuard(g_app.guard);
     }
+    if (g_app.host && handoff.refreshTrayIcon)
+        AddTrayIcon();
+    if (trayOrder.startAfterChrome)
+        ApplyTrayHostSetting(g_app.tray.get(), true);
 }
 
 // Applies settings to the bar and the task model.
 void ApplySettings(const Settings& s)
 {
+    ScopedFlag updating(g_app.gamePauseUpdating);
     g_app.userSettings = s;
     SetUserGames(s.stageExcluded);
-    const GamePauseStep step = StepAndWatchGamePause(false);
+    const GamePauseStep step = StepAndWatchGamePause(false, false);
     if (step.action == GamePauseAction::EnterPause) {
         Log(L"game-pause: pausing Atrium for game pid %lu", static_cast<unsigned long>(g_app.gamePause.gamePid));
         PrepareForGamePauseTransition();
@@ -443,6 +520,8 @@ void ApplySettings(const Settings& s)
     if (!g_app.gamePause.paused)
         g_app.displayChangedWhilePaused = false;
     ApplyEffectiveSettings(EffectiveSettingsForRuntime(g_app.userSettings, g_app.gamePause), refresh);
+    if (step.action == GamePauseAction::ExitPause)
+        FinishGamePauseResume();
 }
 
 // A popup of the bar's is open: the notification cards keep clear of it.

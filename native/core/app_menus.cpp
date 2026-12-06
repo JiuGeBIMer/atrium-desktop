@@ -291,7 +291,7 @@ void ShowBarContextMenu(const AppMenuEnv& env, POINT pt)
 {
     const bool widgetsOn = env.widgetsOn();
     const bool barOn = env.barOn();
-    const bool stageOn = env.stage && env.stage->Enabled();
+    const bool stageOn = env.stageOn ? env.stageOn() : (env.stage && env.stage->Enabled());
     const bool gamePaused = env.pausedForGame && env.pausedForGame();
     std::vector<MenuEntry> entries;
     if (gamePaused && env.resumeFromGamePause) {
@@ -321,7 +321,7 @@ void ShowBarContextMenu(const AppMenuEnv& env, POINT pt)
         case CmdToggle: env.setBar(!env.barOn()); break;
         case CmdWidgetsModule: env.setWidgets(!env.widgetsOn()); break;
         case CmdDesktop: SendWinShortcut('D'); break;
-        case CmdStage: env.setStage(!(env.stage && env.stage->Enabled())); break;
+        case CmdStage: env.setStage(!(env.stageOn ? env.stageOn() : (env.stage && env.stage->Enabled()))); break;
         case CmdTaskManager: LaunchShellAsync(L"open", L"taskmgr.exe"); break;
         case CmdExit: DestroyWindow(env.host); break;
         default: break;

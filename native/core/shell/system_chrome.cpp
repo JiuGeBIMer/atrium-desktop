@@ -614,7 +614,8 @@ void SystemChrome::OnShellRestart()
         return;
     resyncedWork_.clear();
     enforcePolicy_.OnShellRestart(GetTickCount64(), reinterpret_cast<uintptr_t>(ShellTaskbar()));
-    Watch();
+    if (g_taskbarVisibility.hidden.load())
+        Watch();
 }
 
 void SystemChrome::EnforceAutoHide(const ULONGLONG tickNow)

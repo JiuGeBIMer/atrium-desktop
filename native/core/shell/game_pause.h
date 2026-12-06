@@ -135,7 +135,128 @@ inline Settings EffectiveSettingsForRuntime(const Settings& user, const GamePaus
     s.genieMinimize = false;
     s.imeStatus = false;
     s.imeBubble = false;
+    s.trayHost = false;
+    s.showNowPlaying = false;
     return s;
+}
+
+struct ShellTrayHostOrder {
+    bool stopBeforeChrome = false;
+    bool startAfterChrome = false;
+};
+
+inline ShellTrayHostOrder PlanShellTrayHostOrder(bool wantTrayHost) { return {!wantTrayHost, wantTrayHost}; }
+
+inline constexpr ULONGLONG kTrayStopRetryCooldownMs = 15000;
+
+struct TrayStopHandoffState {
+    bool pending = false;
+    bool timedOut = false;
+    bool iconRefreshOwed = false;
+    ULONGLONG startedAt = 0;
+    ULONGLONG lastRetryAt = 0;
+    int attempts = 0;
+};
+
+struct TrayStopHandoffDecision {
+    bool allowShowTaskbar = true;
+    bool retryStopLater = false;
+    bool justTimedOut = false;
+    bool refreshTrayIcon = false;
+};
+
+// Bounds waiting for elevated/async TrayHost stop confirmation so a hung agent never traps Explorer's taskbar
+// hidden, while retaining low-frequency retries and a deferred tray-icon refresh until handoff confirms.
+inline TrayStopHandoffDecision EvaluateTrayStopHandoff(TrayStopHandoffState& state, bool wantTrayHost, bool wantHideTaskbar, bool hostingSyncedOff,
+                                                       bool hadActiveOrUnconfirmedHost, ULONGLONG nowMs, int maxAttempts = 3, ULONGLONG maxWaitMs = 6000)
+{
+    if (wantTrayHost) {
+        state = {};
+        return {true, false, false, false};
+    }
+    if (hostingSyncedOff) {
+        const bool refresh = hadActiveOrUnconfirmedHost || state.iconRefreshOwed;
+        state = {};
+        return {true, false, false, refresh};
+    }
+    state.iconRefreshOwed = state.iconRefreshOwed || hadActiveOrUnconfirmedHost;
+    if (!state.pending) {
+        state.pending = true;
+        state.timedOut = false;
+        state.startedAt = nowMs;
+        state.attempts = 0;
+    }
+    ++state.attempts;
+    state.lastRetryAt = nowMs;
+    const bool elapsed = nowMs >= state.startedAt && nowMs - state.startedAt >= maxWaitMs;
+    if (!state.timedOut && (state.attempts >= maxAttempts || elapsed)) {
+        state.timedOut = true;
+        return {true, true, true, false};
+    }
+    return {state.timedOut || wantHideTaskbar, true, false, false};
+}
+
+inline bool ShouldRetryTrayStopNow(const TrayStopHandoffState& state, ULONGLONG nowMs, ULONGLONG slowRetryMs = kTrayStopRetryCooldownMs)
+{
+    if (!state.pending)
+        return false;
+    if (!state.timedOut)
+        return true;
+    return nowMs >= state.lastRetryAt && nowMs - state.lastRetryAt >= slowRetryMs;
+}
+
+inline constexpr ULONGLONG kGameWatchDeniedPollMs = 2500;
+inline constexpr ULONGLONG kGameWatchWaitRetryMs = 15000;
+
+struct GameWatchPollState {
+    std::uint32_t deniedPid = 0;
+    ULONGLONG lastPollAt = 0;
+    std::uint32_t waitFailedPid = 0;
+    ULONGLONG lastWaitRetryAt = 0;
+};
+
+// When OpenProcess(SYNCHRONIZE) fails on elevated/protected games, restrict Toolhelp snapshot polling to timer ticks.
+inline bool ShouldPollGamePidLiveness(const GameWatchPollState& poll, std::uint32_t pid, bool hasProcessHandle, bool fromTimer, bool forcePoll, ULONGLONG nowMs,
+                                      ULONGLONG pollIntervalMs = kGameWatchDeniedPollMs)
+{
+    if (pid == 0)
+        return false;
+    if (hasProcessHandle || forcePoll || poll.deniedPid != pid || fromTimer)
+        return true;
+    return poll.lastPollAt == 0 || (nowMs >= poll.lastPollAt && nowMs - poll.lastPollAt >= pollIntervalMs);
+}
+
+inline bool ShouldAttemptGameProcessOpen(const GameWatchPollState& poll, std::uint32_t watchedPid, bool hasProcessHandle, std::uint32_t targetPid)
+{
+    if (targetPid == 0)
+        return false;
+    if (watchedPid == targetPid && hasProcessHandle)
+        return false;
+    return poll.deniedPid != targetPid;
+}
+
+inline bool ShouldAttemptGameWaitRegister(const GameWatchPollState& poll, std::uint32_t watchedPid, bool hasProcessHandle, bool hasWaitHandle,
+                                          std::uint32_t targetPid, ULONGLONG nowMs, ULONGLONG retryIntervalMs = kGameWatchWaitRetryMs)
+{
+    if (targetPid == 0 || !hasProcessHandle || watchedPid != targetPid || hasWaitHandle)
+        return false;
+    if (poll.waitFailedPid != targetPid)
+        return true;
+    return nowMs >= poll.lastWaitRetryAt && nowMs - poll.lastWaitRetryAt >= retryIntervalMs;
+}
+
+template<class AddFn, class ModifyFn> inline bool TryRegisterTrayIcon(AddFn&& tryAdd, ModifyFn&& tryModify, bool* modifiedExisting = nullptr)
+{
+    if (modifiedExisting)
+        *modifiedExisting = false;
+    if (tryAdd())
+        return true;
+    if (tryModify()) {
+        if (modifiedExisting)
+            *modifiedExisting = true;
+        return true;
+    }
+    return false;
 }
 
 } // namespace atrium

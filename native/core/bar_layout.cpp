@@ -521,13 +521,13 @@ void Bar::ApplyLayout(const RelayoutTarget& target, const LayoutMetrics& m)
     }
     // The window only changes when the bar's size does (not on every drag move).
     const bool shown = visible_ && !slidOut_;
-    if (!dragging_ || !EqualRect(&m.win, &applied_) || shown != appliedVisible_)
+    if ((shown || appliedVisible_) && (!dragging_ || !EqualRect(&m.win, &applied_) || shown != appliedVisible_))
         PlaceWindows(m.win, shown);
     UpdateAppBar(target.mon, target.mi.rcMonitor, m.reserve);
     SetRegion(regionExtended_);
     UpdateTooltips();
     Publish();
-    if (settings_.barDodge && settings_.autoHide != L"always" && !coverPending_ && input_) {
+    if (visible_ && settings_.barDodge && settings_.autoHide != L"always" && !coverPending_ && input_) {
         coverPending_ = true;
         SetTimer(input_, kCoverTimer, kCoverMs, nullptr);
     }

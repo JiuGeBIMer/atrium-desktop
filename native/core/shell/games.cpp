@@ -23,8 +23,13 @@ constexpr const wchar_t* kStoreFolders[] = {L"\\steamapps\\common\\", L"\\epic g
                                             L"\\riot games\\",        L"\\gog games\\",       L"\\gog galaxy\\games\\",
                                             L"\\wegameapps\\",        L"\\hoyoplay\\games\\", L"\\ubisoft game launcher\\games\\",
                                             L"\\ea games\\"};
-// Not games, though sold and installed by a game store: apps like any other.
-constexpr const wchar_t* kStoreApps[] = {L"\\steamapps\\common\\wallpaper_engine\\"};
+// Not games, though installed under a game store folder: launchers and utilities like any other app.
+constexpr const wchar_t* kStoreApps[] = {L"\\steamapps\\common\\wallpaper_engine\\",
+                                         L"\\steamapps\\common\\steamworks shared\\",
+                                         L"\\epic games\\launcher\\",
+                                         L"\\epic games\\epic online services\\",
+                                         L"\\epic games\\directxredist\\",
+                                         L"\\riot games\\riot client\\"};
 constexpr ULONGLONG kStoreReadMs = 30000;   // Game Bar's list, refreshed asynchronously at most this often
 constexpr ULONGLONG kPidHitTtlMs = 2000;    // short TTL on PID hits so recycled PIDs expire promptly
 constexpr ULONGLONG kPidMissTtlMs = 1500;   // short TTL on negative/empty lookups
@@ -135,11 +140,23 @@ void RequestStoreRefresh()
     w.cv.notify_one();
 }
 
+bool IsExcludedStoreAppFolded(std::wstring_view foldedPath)
+{
+    return !foldedPath.empty() && std::ranges::any_of(kStoreApps, [&](const wchar_t* f) { return foldedPath.find(f) != std::wstring_view::npos; });
+}
+
+bool IsStoreGameFolded(std::wstring_view foldedPath)
+{
+    if (foldedPath.empty() || IsExcludedStoreAppFolded(foldedPath))
+        return false;
+    return std::ranges::any_of(kStoreFolders, [&](const wchar_t* f) { return foldedPath.find(f) != std::wstring_view::npos; });
+}
+
 bool IsGamePath(const std::wstring& path)
 {
-    if (path.empty() || std::ranges::any_of(kStoreApps, [&](const wchar_t* f) { return path.find(f) != std::wstring::npos; }))
+    if (path.empty() || IsExcludedStoreAppFolded(path))
         return false;
-    if (std::ranges::any_of(kStoreFolders, [&](const wchar_t* f) { return path.find(f) != std::wstring::npos; }))
+    if (IsStoreGameFolded(path))
         return true;
     auto matches = [&](const std::wstring& entry) { return entry.ends_with(L'\\') ? path.starts_with(entry) : path == entry; };
     return std::ranges::any_of(g_known, matches) || std::ranges::any_of(g_user, matches);
@@ -228,6 +245,10 @@ std::wstring GameListEntry(HWND window)
                 return raw.substr(0, end + 1);
     return raw;
 }
+
+bool IsExcludedStoreAppPath(std::wstring_view path) { return IsExcludedStoreAppFolded(Fold(std::wstring(path))); }
+
+bool IsStoreGamePath(std::wstring_view path) { return IsStoreGameFolded(Fold(std::wstring(path))); }
 
 bool GameInFront(HMONITOR monitor)
 {

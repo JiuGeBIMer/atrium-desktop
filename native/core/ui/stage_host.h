@@ -27,10 +27,11 @@ public:
     StageHost(const StageHost&) = delete;
     StageHost& operator=(const StageHost&) = delete;
 
-    void ApplySettings(const Settings& s, const std::vector<DisplayInfo>& displays);
+    void ApplySettings(const Settings& s, const std::vector<DisplayInfo>& displays, bool suspended = false);
     void SyncDisplays(const std::vector<DisplayInfo>& displays, bool refresh = false);
     void SetBarEdge(BarEdge edge);
-    bool Enabled() const { return enabled_; }
+    bool Enabled() const { return Active(); }
+    bool Suspended() const { return suspended_; }
     bool Excluded(const std::wstring& app) const { return StageAppExcluded(excluded_, app); }
     bool OwnsMinimize(HWND window) const;
     void Update(const std::vector<TaskItem>& items);
@@ -46,6 +47,7 @@ public:
     std::function<void(HMONITOR)> onCoverSoon;
 
 private:
+    bool Active() const { return enabled_ && !suspended_; }
     void SyncHooks();
     void LoadFromDisk();
     void SaveToDisk();
@@ -59,6 +61,7 @@ private:
     HWINEVENTHOOK minimizeHook_ = nullptr;
     HWINEVENTHOOK moveHook_ = nullptr;
     bool enabled_ = false;
+    bool suspended_ = false;
     bool applied_ = false;
     bool onRight_ = false;
     bool outerEdge_ = false;
