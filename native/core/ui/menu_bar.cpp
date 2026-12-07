@@ -811,7 +811,7 @@ bool MenuBar::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
     case WM_TIMER: return TimerMessage(w);
     case WM_DISPLAYCHANGE:
     case WM_DPICHANGED:
-        Place();
+        RefreshDisplays(); // off, it holds no room: a display change at logon must not reserve one
         result = 0;
         return true;
     default: return MouseMessage(m, POINT{GET_X_LPARAM(l), GET_Y_LPARAM(l)});
