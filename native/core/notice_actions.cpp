@@ -96,6 +96,10 @@ bool SameAppItem(const TaskItem& t, const PinnedApp& pin, const std::wstring& ke
     if (!key.empty() && (t.key == key || (!pin.aumid.empty() && FoldCase(pin.aumid) == key) || (!pin.path.empty() && FoldCase(pin.path) == key) ||
                          (tasks && FoldCase(tasks->FileLocation(t.key)) == key)))
         return true;
+    // A bare AUMID that only names the app ("Hyperdown"), from a portable app with no Start menu
+    // shortcut to launch it by (#367): its running program file has that name.
+    if (!key.empty() && key.find_first_of(L"\\/!") == std::wstring::npos && tasks && StemOf(tasks->FileLocation(t.key)) == key)
+        return true;
     const std::wstring aumid = FoldCase(!pin.aumid.empty() ? pin.aumid : t.key);
     return m != Messenger::None && (MessengerOfProgram(pin.path) == m || MessengerOfProgram(t.key) == m || MessengerOfNotice(L"windows", t.name, aumid) == m ||
                                     (m == Messenger::QQ && (aumid.find(L"tencentqq") != std::wstring::npos || aumid.find(L".qq") != std::wstring::npos ||

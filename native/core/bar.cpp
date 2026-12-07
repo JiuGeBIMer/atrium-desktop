@@ -969,7 +969,7 @@ void Bar::RenderThread()
     int consecutiveRetries = 0;
     while (WaitForSingleObject(quit_, 0) == WAIT_TIMEOUT) {
         const ULONGLONG startedAt = GetTickCount64();
-        renderBeat_.store(startedAt, std::memory_order_relaxed);
+        renderBeat_.store(0, std::memory_order_relaxed); // setting up (a device, a capture) is not watched; its passes are
         SessionEnd end = SessionEnd::Retry;
         try {
             end = RenderSession();
@@ -996,7 +996,7 @@ void Bar::RenderThread()
 }
 
 // The render thread waits a second at most between passes unless it rests. One that has not
-// come round for kRenderHangMs is stuck inside a call (#364): its stack is what tells where.
+// come round for kRenderHangMs is stuck inside a call (#364, #367): its stack is what tells where.
 void Bar::WatchRender()
 {
     const ULONGLONG beat = renderBeat_.load(std::memory_order_relaxed);

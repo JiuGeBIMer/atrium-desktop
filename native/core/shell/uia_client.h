@@ -256,8 +256,11 @@ template<typename Prepare> winrt::com_ptr<IUIAutomation> CreateUia(const std::at
             }
             hr = prepare(uia.get());
         }
-        if (SUCCEEDED(hr))
+        if (SUCCEEDED(hr)) {
+            if (logged)
+                Log(L"%s: UI Automation ready", who);
             return uia;
+        }
         if (!logged)
             Log(L"%s: UI Automation set-up failed (0x%08X), retrying", who, unsigned(hr));
         logged = true;
