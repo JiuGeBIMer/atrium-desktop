@@ -240,7 +240,10 @@ struct BarRender {
             CopyLatestSnapshot();
             if (snap.hmonitor)
                 return Bar::SessionEnd::Switch;
-            if (WaitForMultipleObjects(2, first, FALSE, INFINITE) == WAIT_OBJECT_0)
+            bar.renderBeat_.store(0, std::memory_order_relaxed);
+            const DWORD w = WaitForMultipleObjects(2, first, FALSE, INFINITE);
+            bar.renderBeat_.store(GetTickCount64(), std::memory_order_relaxed);
+            if (w == WAIT_OBJECT_0)
                 return Bar::SessionEnd::Exit;
         }
     }
@@ -781,6 +784,7 @@ struct BarRender {
                              bool& pendingSnap)
     {
         const DWORD hc = 3 - DWORD(anyScreenPaused);
+        bar.renderBeat_.store(GetTickCount64(), std::memory_order_relaxed);
         if (pendingSnap) {
             pendingSnap = false;
             return WAIT_OBJECT_0 + 1;
@@ -820,7 +824,11 @@ struct BarRender {
         if (panelHost.InkDue())
             idle = std::min<DWORD>(idle, 250);
         const bool readback = renderer.ReadbackPending() || panelHost.AnyReadbackPending();
-        const DWORD w = WaitForMultipleObjects(hc, handles, FALSE, paced ? 6 : readback ? 3 : idle);
+        const DWORD timeout = paced ? 6 : readback ? 3 : idle;
+        if (timeout == INFINITE)
+            bar.renderBeat_.store(0, std::memory_order_relaxed); // resting: not stuck
+        const DWORD w = WaitForMultipleObjects(hc, handles, FALSE, timeout);
+        bar.renderBeat_.store(GetTickCount64(), std::memory_order_relaxed);
         ++tick;
         return w;
     }

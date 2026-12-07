@@ -4,7 +4,9 @@
 #include "render/continuous_corners.h"
 
 #include "clock.h"
+#include "crash_dump.h"
 #include "log.h"
+#include "settings.h"
 #include "shell/shell_taskbar.h"
 #include "render/capture.h"
 #include "render/glass_renderer.h"
@@ -217,6 +219,7 @@ Bar::Bar(HINSTANCE instance, bool debugCapturable, std::wstring display)
     // Stacking guard: raised again when covered, hidden behind full-screen apps.
     InstallStackingHooks();
     SetTimer(input_, kGuardTimer, kGuardMs, nullptr);
+    SetTimer(input_, kRenderWatchTimer, kRenderWatchMs, nullptr);
 
     render_ = std::thread([this] { RenderThread(); });
 }
@@ -271,7 +274,7 @@ void Bar::DetachInput()
     StopAppAudio();
     UninstallStackingHooks();
     if (input_) {
-        for (UINT_PTR id : {kTooltipTimer, kFileHoverTimer, kGuardTimer, kSlideTimer, kPointerTimer, kDisplayTimer, kCoverTimer, kNearTimer})
+        for (UINT_PTR id : {kTooltipTimer, kFileHoverTimer, kGuardTimer, kSlideTimer, kPointerTimer, kDisplayTimer, kCoverTimer, kNearTimer, kRenderWatchTimer})
             KillTimer(input_, id);
         if (GetCapture() == input_)
             ReleaseCapture();
@@ -966,6 +969,7 @@ void Bar::RenderThread()
     int consecutiveRetries = 0;
     while (WaitForSingleObject(quit_, 0) == WAIT_TIMEOUT) {
         const ULONGLONG startedAt = GetTickCount64();
+        renderBeat_.store(startedAt, std::memory_order_relaxed);
         SessionEnd end = SessionEnd::Retry;
         try {
             end = RenderSession();
@@ -978,6 +982,7 @@ void Bar::RenderThread()
             const ULONGLONG ranMs = GetTickCount64() - startedAt;
             consecutiveRetries = ranMs >= 10000 ? 1 : std::min(consecutiveRetries + 1, 10);
             const DWORD delayMs = static_cast<DWORD>(CapturePolicy::RenderRetryDelayMs(consecutiveRetries));
+            renderBeat_.store(0, std::memory_order_relaxed);
             if (WaitForSingleObject(quit_, delayMs) != WAIT_TIMEOUT)
                 break;
         } else {
@@ -986,7 +991,27 @@ void Bar::RenderThread()
                 break;
         }
     }
+    renderBeat_.store(0, std::memory_order_relaxed);
     winrt::uninit_apartment();
+}
+
+// The render thread waits a second at most between passes unless it rests. One that has not
+// come round for kRenderHangMs is stuck inside a call (#364): its stack is what tells where.
+void Bar::WatchRender()
+{
+    const ULONGLONG beat = renderBeat_.load(std::memory_order_relaxed);
+    const ULONGLONG now = GetTickCount64();
+    if (renderHangReported_ || !beat || now - beat < kRenderHangMs || !render_.joinable())
+        return;
+    renderHangReported_ = true;
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    const std::wstring name = FormatCrashDumpName(t, GetCurrentProcessId());
+    const CrashDumpResult dump = WriteCrashDump((DataDirectory() + L"\\logs").c_str(), name.c_str(), GetThreadId(render_.native_handle()), nullptr);
+    if (dump.wroteDump)
+        Log(L"render: no pass for %llu ms, the thread is stuck; its stack is in %s", now - beat, name.c_str());
+    else
+        Log(L"render: no pass for %llu ms, the thread is stuck; no dump (%lu)", now - beat, dump.error);
 }
 
 } // namespace atrium

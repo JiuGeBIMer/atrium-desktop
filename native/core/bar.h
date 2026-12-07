@@ -201,8 +201,9 @@ private:
     static constexpr UINT_PTR kAudioFeedbackTimer = 9;
     static constexpr UINT WM_BAR_LAYOUT = WM_APP + 0x71; // defer DPI relayout until SetWindowPos returns
     static constexpr UINT_PTR kTooltipTimer = 1, kFileHoverTimer = 2, kGuardTimer = 3, kSlideTimer = 4, kPointerTimer = 5, kDisplayTimer = 6, kCoverTimer = 7,
-                              kNearTimer = 8;
-    static constexpr UINT kGuardMs = 1000, kPointerMs = 50, kNearMs = 16, kCoverMs = 50;
+                              kNearTimer = 8, kRenderWatchTimer = 10;
+    static constexpr UINT kGuardMs = 1000, kPointerMs = 50, kNearMs = 16, kCoverMs = 50, kRenderWatchMs = 5000;
+    static constexpr ULONGLONG kRenderHangMs = 15000; // a pass this late: the render thread is stuck
     static constexpr UINT kTooltipDelayMs = 450, kPreviewSwapMs = 60, kFileHoverDelayMs = 600;
     static constexpr DWORD kLeaveMs = 500;
     static constexpr float kTooltipFont = 12.5f, kTooltipPadX = 12, kTooltipPadY = 6, kTooltipMinH = 28;
@@ -316,6 +317,7 @@ private:
     void WatchPointer();   // while covered: the screen's bottom edge brings the bar up, leaving it lets it go
     void WatchNear(bool publish = true); // the pointer above the glass; a move publishes it with ordinary hover
     void UpdateNearWatch(); // starts or stops that watch (shown bar, hoverRise on)
+    void WatchRender();    // a stuck render thread: its stacks written once to a dump beside core.log
     void WatchDisplays();  // summon the shared Dock on another display, after the hover delay
     void WatchDisplaysIfNeeded(); // its timer, in the follow mode with several displays
     void Raise();
@@ -443,6 +445,8 @@ private:
     std::atomic<LPARAM> captureAckSeq_{0}; // sequence most recently applied on the UI thread
     std::atomic<bool> captureVisible_{false}; // Atrium's windows show in screenshots (render thread)
     bool captureDesynced_ = false;            // UI timed out confirming capture exclusion (render thread)
+    std::atomic<ULONGLONG> renderBeat_{0};    // the render thread's latest pass (GetTickCount64), 0 while it rests
+    bool renderHangReported_ = false;
     CapturePolicy capturePolicy_;
     std::thread render_;
 };
