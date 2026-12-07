@@ -589,7 +589,11 @@ std::wstring MenuBar::Clock() const
     wchar_t date[64]{}, time[32]{};
     if (LanguageIsEnglish()) {
         GetDateFormatEx(L"en-US", 0, &st, L"ddd MMM d", date, int(std::size(date)), nullptr);
-        GetTimeFormatEx(L"en-US", TIME_NOSECONDS, &st, nullptr, time, int(std::size(time)));
+        // English words, but the user's own clock: 24-hour when their short time format is.
+        wchar_t pattern[80]{};
+        const bool hours24 = GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SSHORTTIME, pattern, int(std::size(pattern))) > 0 &&
+                             wcschr(pattern, L'H') != nullptr;
+        GetTimeFormatEx(L"en-US", TIME_NOSECONDS, &st, hours24 ? L"HH:mm" : nullptr, time, int(std::size(time)));
     } else {
         GetDateFormatEx(L"zh-CN", 0, &st, L"M月d日 ddd", date, int(std::size(date)), nullptr);
         GetTimeFormatEx(L"zh-CN", 0, &st, L"HH:mm", time, int(std::size(time)));
