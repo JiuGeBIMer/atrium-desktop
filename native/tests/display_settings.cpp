@@ -966,7 +966,7 @@ TEST(DisplaySettingsTest, IgnoreTopmostOverlayWindowPolicy)
     EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"Chrome_WidgetWin_1", WS_POPUP, 0, true, false, true));
     EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"ChatGptOverlay", WS_POPUP, WS_EX_TOOLWINDOW, true, false, true));
     EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"Chrome_WidgetWin_1", WS_POPUP, 0, false, false));
-    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"CustomDialog", WS_POPUP | WS_CAPTION, WS_EX_TOOLWINDOW, true, true));
+    EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"CustomDialog", WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_EX_TOOLWINDOW, true, true));
     EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"CustomApp", WS_POPUP, WS_EX_APPWINDOW | WS_EX_TOOLWINDOW, true, true));
     EXPECT_FALSE(ShouldIgnoreTopmostOverlayWindow(L"SnippingOverlay", WS_OVERLAPPEDWINDOW, WS_EX_TOPMOST, true, true));
 }

@@ -240,8 +240,13 @@ bool ShouldIgnoreTopmostOverlayWindow(std::wstring_view cls, LONG_PTR style, LON
             return true;
     if (IsClickThroughLayered(exStyle))
         return true; // click-through overlays
-    const bool menuPopup = !coversMonitor && (style & WS_POPUP) && (style & WS_CAPTION) != WS_CAPTION && !(exStyle & WS_EX_APPWINDOW);
-    return menuPopup && ((exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || isForeground || ownerIsForeground);
+    // Menus apps draw themselves are not always WS_POPUP (#359): WeChat 4's Qt menu is a bare
+    // overlapped window, QQ NT's Electron one keeps the caption bits without a system menu.
+    // Neither has a frame to resize or a title bar to show.
+    const bool popupShape = (style & WS_POPUP) && (style & WS_CAPTION) != WS_CAPTION;
+    const bool frameless = !(style & (WS_CHILD | WS_THICKFRAME)) && ((style & WS_CAPTION) != WS_CAPTION || !(style & WS_SYSMENU));
+    const bool menuShaped = !coversMonitor && (popupShape || frameless) && !(exStyle & WS_EX_APPWINDOW);
+    return menuShaped && ((exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || isForeground || ownerIsForeground);
 }
 
 bool FillsScreen(HWND window)

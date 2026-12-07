@@ -149,13 +149,22 @@ TEST(BarEdgeTest, TopmostCoverPolicyIgnoresMenusAndOverlays)
         << "noactivate popup with dlgframe is ignored";
     EXPECT_TRUE(ShouldIgnoreTopmostCover(L"Chrome_WidgetWin_1", WS_POPUP, 0, true, false)) << "foreground popup menu is ignored";
     EXPECT_TRUE(ShouldIgnoreTopmostCover(L"CustomTrayMenu", WS_POPUP, 0, false, true)) << "popup whose owner is foreground is ignored";
+
+    // #359: tray menus that are not WS_POPUP (styles as read off WeChat 4.x and QQ NT).
+    EXPECT_TRUE(ShouldIgnoreTopmostCover(L"Qt51514QWindowPopupSaveBits", WS_CLIPSIBLINGS | WS_CLIPCHILDREN, WS_EX_TOOLWINDOW | WS_EX_LAYERED, false, false))
+        << "bare overlapped tool window (Qt) is ignored";
+    EXPECT_TRUE(ShouldIgnoreTopmostCover(L"Chrome_WidgetWin_1", WS_CLIPSIBLINGS | WS_CAPTION | WS_MINIMIZEBOX, WS_EX_WINDOWEDGE, true, false))
+        << "foreground caption-bit window without a system menu (Electron) is ignored";
 }
 
 TEST(BarEdgeTest, TopmostCoverPolicyPreservesNonMenuWindows)
 {
     // Non-menu windows must not be ignored.
     EXPECT_FALSE(ShouldIgnoreTopmostCover(L"CustomPopup", WS_POPUP, 0, false, false)) << "background popup without tool/noactivate is not ignored";
-    EXPECT_FALSE(ShouldIgnoreTopmostCover(L"CustomDialog", WS_POPUP | WS_CAPTION, WS_EX_TOOLWINDOW, true, true)) << "popup with full WS_CAPTION is not ignored";
+    EXPECT_FALSE(ShouldIgnoreTopmostCover(L"CustomDialog", WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_EX_TOOLWINDOW, true, true))
+        << "popup with a title bar is not ignored";
+    EXPECT_FALSE(ShouldIgnoreTopmostCover(L"FixedApp", WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, 0, true, false)) << "fixed-size app window is not ignored";
+    EXPECT_FALSE(ShouldIgnoreTopmostCover(L"BareWindow", WS_CLIPSIBLINGS, 0, false, false)) << "background bare window that may activate is not ignored";
     EXPECT_FALSE(ShouldIgnoreTopmostCover(L"CustomApp", WS_POPUP, WS_EX_APPWINDOW | WS_EX_TOOLWINDOW, true, true)) << "WS_EX_APPWINDOW is not ignored";
     EXPECT_FALSE(ShouldIgnoreTopmostCover(L"OverlappedApp", WS_OVERLAPPEDWINDOW, WS_EX_TOOLWINDOW, true, true)) << "non-popup window is not ignored";
 }
