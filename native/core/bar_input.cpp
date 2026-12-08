@@ -1,10 +1,5 @@
-// WM_POINTER* is guarded by WINVER >= 0x0603 in winuser.h.
-#ifndef WINVER
-#define WINVER 0x0A00
-#endif
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0A00
-#endif
+// WM_POINTER* is guarded by WINVER >= 0x0603 in winuser.h; the target version is
+// set for the whole tree in native/CMakeLists.txt.
 
 #include "bar.h"
 #include "clock.h"
@@ -527,9 +522,7 @@ LRESULT Bar::OnInput(HWND h, UINT m, WPARAM w, LPARAM l)
         if (HandleTouchPointer(h, m, w, l))
             return 0;
         break;
-    case WM_TOUCH:
-        HandleTouchFallback(h, w, l);
-        return 0;
+    case WM_TOUCH: HandleTouchFallback(h, w, l); return 0;
     case WM_MOUSEMOVE: HandleMouseMove(h, w, pt); return 0;
     case WM_TIMER:
         if (HandleInputTimer(h, w))

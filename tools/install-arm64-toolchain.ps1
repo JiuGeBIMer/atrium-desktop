@@ -58,21 +58,38 @@ function Find-VsInstall {
 # The packages that make up the ARM64 toolset, with the VSIX file name each one
 # is published under. The list is taken from the Visual Studio channel manifest
 # (https://aka.ms/vs/17/release/channel -> VisualStudio.vsman).
+# Each download URL is long; it is built from parts so that no line runs past
+# the length the linter allows.
+$VsixCdn = 'https://download.visualstudio.microsoft.com/download/pr'
+function New-VsixUrl {
+    param([string] $Path, [string] $File)
+    return "$VsixCdn/$Path/$File"
+}
 $PackageUrls = @(
     @{ Name = 'Microsoft.VC.14.44.17.14.Tools.HostX64.TargetARM64.base.vsix'
-       Url  = 'https://download.visualstudio.microsoft.com/download/pr/68398668-2749-47a9-a7be-0f777acfa4bf/471d30fd528753f375b233749648bda09078f79722d48b411279014b71bb7910/Microsoft.VC.14.44.17.14.Tools.HostX64.TargetARM64.base.vsix'
+       Url  = New-VsixUrl '68398668-2749-47a9-a7be-0f777acfa4bf' `
+        '471d30fd528753f375b233749648bda09078f79722d48b411279014b71bb7910' `
+        'Microsoft.VC.14.44.17.14.Tools.HostX64.TargetARM64.base.vsix'
        Note = 'bin/Hostx64/arm64 (the cross compiler)' }
     @{ Name = 'Microsoft.VC.14.44.17.14.CLI.ARM64.base.vsix'
-       Url  = 'https://download.visualstudio.microsoft.com/download/pr/d2fa077f-a814-4fb2-b903-1fca7658d17e/3fded59247de0b108ec846fdd975e219a29aa27d924b1828a31bf1b5ec8fa84c/Microsoft.VC.14.44.17.14.CLI.ARM64.base.vsix'
+       Url  = New-VsixUrl 'd2fa077f-a814-4fb2-b903-1fca7658d17e' `
+        '3fded59247de0b108ec846fdd975e219a29aa27d924b1828a31bf1b5ec8fa84c' `
+        'Microsoft.VC.14.44.17.14.CLI.ARM64.base.vsix'
        Note = 'lib/arm64 (ucrt static libraries)' }
     @{ Name = 'Microsoft.VC.14.44.17.14.CRT.ARM64.Desktop.base.vsix'
-       Url  = 'https://download.visualstudio.microsoft.com/download/pr/67cf767c-5e71-47c2-a54a-cd5631e28942/ba1aeca6d6470d2b3b318ec7bffb3e61f9a736cfb76d8a7d18e004a8e7c26651/Microsoft.VC.14.44.17.14.CRT.ARM64.Desktop.base.vsix'
+       Url  = New-VsixUrl '67cf767c-5e71-47c2-a54a-cd5631e28942' `
+        'ba1aeca6d6470d2b3b318ec7bffb3e61f9a736cfb76d8a7d18e004a8e7c26651' `
+        'Microsoft.VC.14.44.17.14.CRT.ARM64.Desktop.base.vsix'
        Note = 'lib/arm64 (release CRT and C++ runtime)' }
     @{ Name = 'Microsoft.VC.14.44.17.14.CRT.ARM64.Desktop.debug.base.vsix'
-       Url  = 'https://download.visualstudio.microsoft.com/download/pr/67cf767c-5e71-47c2-a54a-cd5631e28942/317e00c77dc51611fd7bec279b1ef67790bc73df8fe5bbc19432213b84d5e7ee/Microsoft.VC.14.44.17.14.CRT.ARM64.Desktop.debug.base.vsix'
+       Url  = New-VsixUrl '67cf767c-5e71-47c2-a54a-cd5631e28942' `
+        '317e00c77dc51611fd7bec279b1ef67790bc73df8fe5bbc19432213b84d5e7ee' `
+        'Microsoft.VC.14.44.17.14.CRT.ARM64.Desktop.debug.base.vsix'
        Note = 'lib/arm64 (debug CRT and C++ runtime)' }
     @{ Name = 'Microsoft.VC.14.44.17.14.CRT.Redist.ARM64.base.vsix'
-       Url  = 'https://download.visualstudio.microsoft.com/download/pr/45d3b8dd-bced-4b37-9974-142f748d710c/fc8f37250188509818258582758a3b704810c77b6d25845486d583ea99d9aa1f/Microsoft.VC.14.44.17.14.CRT.Redist.ARM64.base.vsix'
+       Url  = New-VsixUrl '45d3b8dd-bced-4b37-9974-142f748d710c' `
+        'fc8f37250188509818258582758a3b704810c77b6d25845486d583ea99d9aa1f' `
+        'Microsoft.VC.14.44.17.14.CRT.Redist.ARM64.base.vsix'
        Note = 'the ARM64 redistributable DLLs' }
 )
 

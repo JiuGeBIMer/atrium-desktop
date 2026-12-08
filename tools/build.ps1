@@ -137,7 +137,8 @@ try {
                 # knows about them once the ARM64 toolset is registered with VS.
                 $arm64 = Get-Arm64Toolchain
                 if (-not $arm64) {
-                    throw 'build: the ARM64 toolset was not found. Install "MSVC v143 - VS 2022 C++ ARM64 build tools" (Microsoft.VisualStudio.Component.VC.Tools.ARM64).'
+                    throw ('build: the ARM64 toolset was not found. Install "MSVC v143 - VS 2022 C++ ARM64 ' +
+                           'build tools" (Microsoft.VisualStudio.Component.VC.Tools.ARM64).')
                 }
                 Set-Arm64Environment $arm64
             } else {
@@ -206,7 +207,8 @@ try {
     if (-not $dotnet) {
         throw 'build: no .NET SDK matching global.json was found. Install it, or place one in tools/dotnet-sdk-10.'
     }
-    & $dotnet publish settings/Atrium.Settings/Atrium.Settings.csproj -c $Configuration -r $rid --self-contained true -p:AtriumDevelopment=$developmentBuild -o (Join-Path $dist "Settings")
+    & $dotnet publish settings/Atrium.Settings/Atrium.Settings.csproj -c $Configuration -r $rid --self-contained true `
+        -p:AtriumDevelopment=$developmentBuild -o (Join-Path $dist "Settings")
     if ($LASTEXITCODE) { throw "settings publish failed" }
 
     $exe = if ($Ninja) { Join-Path $buildDirectory 'Atrium.exe' } else { Join-Path "$buildDirectory/$Configuration" 'Atrium.exe' }

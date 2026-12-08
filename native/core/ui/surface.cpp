@@ -1,10 +1,5 @@
-// WM_POINTER* is guarded by WINVER >= 0x0603 in winuser.h.
-#ifndef WINVER
-#define WINVER 0x0A00
-#endif
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0A00
-#endif
+// WM_POINTER* is guarded by WINVER >= 0x0603 in winuser.h; the target version is
+// set for the whole tree in native/CMakeLists.txt.
 
 #include "ui/surface.h"
 
@@ -332,10 +327,8 @@ bool Surface::HandleTouchPan(UINT m, WPARAM w, LPARAM l)
     case WM_POINTERDOWN:
     case WM_POINTERUPDATE:
     case WM_POINTERUP:
-    case WM_POINTERCAPTURECHANGED:
-        break;
-    default:
-        return false;
+    case WM_POINTERCAPTURECHANGED: break;
+    default: return false;
     }
     const uint32_t id = GET_POINTERID_WPARAM(w);
     if (m == WM_POINTERDOWN) {

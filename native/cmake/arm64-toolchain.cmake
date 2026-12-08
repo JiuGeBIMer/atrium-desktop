@@ -5,7 +5,7 @@
 # installer is unavailable, the same files can be placed by hand; this file then
 # points CMake at them directly.
 #
-# Usage:  cmake --preset win-arm64-ninja -DCMAKE_TOOLCHAIN_FILE=... 
+# Usage:  cmake --preset win-arm64-ninja -DCMAKE_TOOLCHAIN_FILE=...
 #          (tools/build.ps1 -Arch arm64 does this for you)
 
 if(DEFINED ENV{ATRIUM_ARM64_VS_ROOT} AND NOT ATRIUM_ARM64_VS_ROOT)
