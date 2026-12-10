@@ -2,7 +2,7 @@
   <img src="assets/atrium-256.png" alt="Atrium Desktop Windows Arm64" width="112">
 </p>
 
-<h1 align="center">Atrium Desktop</h1>
+<h1 align="center">Atrium Desktop  Windows Arm64</h1>
 
 <p align="center">
   <b>不仅仅是桌面美化。</b><br>
